@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gcc release, cxx: g++, type: Release, sanitize: "" }
+          - { name: clang release, cxx: clang++, type: Release, sanitize: "" }
+          - { name: address + undefined, cxx: g++, type: RelWithDebInfo, sanitize: "address,undefined" }
+          - { name: thread, cxx: g++, type: RelWithDebInfo, sanitize: thread }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      # redis-server is the reference for the differential test.
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build redis-server redis-tools
+      # The sanitizers of GCC 13 fail to start with more address randomisation.
+      - run: sudo sysctl vm.mmap_rnd_bits=28
+      - run: >
+          cmake -B build -G Ninja
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DCMAKE_BUILD_TYPE=${{ matrix.type }}
+          -DSANITIZE=${{ matrix.sanitize }}
+          -DWARNINGS_AS_ERRORS=ON
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t mini-redis .
+      - run: |
+          docker run -d --name db -p 127.0.0.1:6379:6379 mini-redis
+          for i in $(seq 20); do docker exec db redis-cli ping && break; sleep 0.5; done
+          test "$(docker exec db redis-cli set k v)" = OK
+          docker restart db
+          for i in $(seq 20); do docker exec db redis-cli ping && break; sleep 0.5; done
+          test "$(docker exec db redis-cli get k)" = v

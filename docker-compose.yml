@@ -1,0 +1,8 @@
+services:
+  mini-redis:
+    build: .
+    # There is no authentication, so only this machine may connect.
+    ports: ["127.0.0.1:6379:6379"]
+    volumes: ["data:/data"]
+volumes:
+  data:

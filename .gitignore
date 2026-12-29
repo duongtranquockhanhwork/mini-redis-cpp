@@ -1,0 +1,7 @@
+build*/
+*.aof
+*.aof.rewrite
+__pycache__/
+.vscode/
+.idea/
+.cache/

@@ -79,7 +79,7 @@ TEST(lru_eviction_keeps_the_hot_keys) {
     h.engine.config().evictionPolicy = mr::EvictionPolicy::AllKeysLru;
     h.engine.config().maxMemory = h.engine.usedMemory() - 1'000 * 1'100;
     CHECK_EQ(h.run("SET trigger 1"), "+OK\r\n");
-    CHECK(h.engine.usedMemory() <= h.engine.config().maxMemory + 1'000);
+    while (h.engine.overMemoryLimit()) CHECK(h.engine.makeRoom());  // each call does a bounded part
 
     int hot = 0;
     for (int i = 0; i < 200; ++i) hot += h.run("EXISTS " + key(i)) == ":1\r\n";

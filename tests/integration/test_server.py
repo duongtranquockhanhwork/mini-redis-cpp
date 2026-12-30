@@ -177,6 +177,19 @@ class MaxMemoryTest(unittest.TestCase):
                 self.assertLess(int(c.info("used_memory")), 21 * 1024 * 1024)
                 self.assertGreater(int(c.info("evicted_keys")), 25_000)
 
+    def test_lowering_the_limit_does_not_freeze_the_server(self):
+        with Server("--maxmemory-policy", "allkeys-lru") as server:
+            with server.client() as c:
+                for batch in range(60):
+                    c.pipeline([("SET", f"k{batch}:{i}", i) for i in range(5000)])
+                c.call("CONFIG", "SET", "maxmemory", "1mb")
+                slowest = 0
+                while int(c.info("used_memory")) > 1024 * 1024:
+                    start = time.time()
+                    c.call("SET", "k", "v")
+                    slowest = max(slowest, time.time() - start)
+                self.assertLess(slowest, 0.1)  # evicting everything at once takes several times longer
+
 
 if __name__ == "__main__":
     unittest.main()

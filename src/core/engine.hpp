@@ -115,6 +115,13 @@ public:
     void freezeClock(std::int64_t unixMillis);
     void refreshClock();
 
+    // Evicts until memory use is under the limit, for at most half a
+    // millisecond: lowering maxmemory on a large dataset takes millions of
+    // evictions, which the server spreads over many rounds. Returns false if
+    // the policy found nothing to evict.
+    bool makeRoom();
+    bool overMemoryLimit() const { return config_.maxMemory > 0 && usedMemory() > config_.maxMemory; }
+
     Keyspace& db() { return db_; }
     Config& config() { return config_; }
     PubSub& pubsub() { return pubsub_; }
@@ -127,7 +134,6 @@ public:
 private:
     // nullptr after writing an error to out.
     const CommandSpec* lookup(Args args, Buffer& out);
-    bool makeRoom();
     void log(Args args);
 
     Config config_;

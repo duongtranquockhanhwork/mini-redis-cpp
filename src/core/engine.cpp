@@ -65,8 +65,12 @@ std::size_t Engine::usedMemory() const {
 }
 
 bool Engine::makeRoom() {
-    while (config_.maxMemory > 0 && usedMemory() > config_.maxMemory) {
+    if (!overMemoryLimit()) return true;
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::microseconds(500);
+    for (int evicted = 0; overMemoryLimit(); ++evicted) {
         if (!db_.evictOne(config_.evictionPolicy, config_.evictionSamples)) return false;
+        if (evicted % 16 == 15 && Clock::now() > deadline) return true;
     }
     return true;
 }

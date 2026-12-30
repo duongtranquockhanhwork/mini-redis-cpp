@@ -71,6 +71,7 @@ private:
     std::vector<Client*> ready_;                    // have output or paused input to process
     std::vector<int> dead_;
     std::uint64_t nextId_ = 1;
+    bool evicting_ = false;  // over maxmemory, with more keys to evict next round
     std::array<epoll_event, 256> events_{};
 };
 

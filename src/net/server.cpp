@@ -162,6 +162,7 @@ int Server::waitTimeout() const {
         within(std::clamp<std::int64_t>(*deadline - unixMillis(), 0, 60'000));
     }
     if (engine.db().rehashing()) within(1);
+    if (evicting_) within(0);
     if (engine.aof() && engine.aof()->needsTick()) within(100);
     return static_cast<int>(timeout);
 }
@@ -174,6 +175,7 @@ void Server::housekeeping() {
     engine_.refreshClock();
     engine_.db().expireDue(kExpirePerRound);
     engine_.db().rehashStep(kRehashPerRound);
+    evicting_ = engine_.overMemoryLimit() && engine_.makeRoom();
     if (engine_.aof()) engine_.aof()->tick(engine_.db());
 }
 

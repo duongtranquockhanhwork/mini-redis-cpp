@@ -1,12 +1,10 @@
 #pragma once
 
-#include <sys/types.h>
-
 #include <cstdint>
 #include <string>
 
 #include "core/config.hpp"
-#include "net/resp.hpp"
+#include "persistence/background_snapshot.hpp"
 #include "persistence/background_sync.hpp"
 #include "util/buffer.hpp"
 #include "util/unique_fd.hpp"
@@ -23,7 +21,6 @@ class Engine;
 class Aof {
 public:
     Aof(std::string path, const Config& config);
-    ~Aof();
     Aof(const Aof&) = delete;
     Aof& operator=(const Aof&) = delete;
 
@@ -52,12 +49,10 @@ public:
     std::string lastError() const;
 
     // Rewrites the log as the shortest one that produces the current dataset.
-    // A forked child writes it from its copy-on-write view of memory while this
-    // process keeps serving.
-    bool startRewrite(Keyspace& db);
-    bool rewriting() const { return child_ > 0; }
+    bool startRewrite(const Keyspace& db);
+    bool rewriting() const { return snapshot_.running(); }
     // Periodic work: pending syncs, finished children, automatic rewrites.
-    void tick(Keyspace& db);
+    void tick(const Keyspace& db);
     bool needsTick() const { return rewriting() || unsynced_ || !buffer_.empty() || !healthy(); }
 
     std::uint64_t size() const { return size_; }
@@ -66,7 +61,6 @@ public:
     std::size_t bufferedCapacity() const { return buffer_.capacity() + rewriteDiff_.capacity(); }
 
 private:
-    std::string tempPath() const { return path_ + ".rewrite"; }
     void maybeSync();
     void finishRewrite();
     bool installRewrite();
@@ -76,9 +70,9 @@ private:
     UniqueFd file_;
     BackgroundSync sync_;
 
-    Buffer buffer_;       // appended but not written yet
-    Buffer rewriteDiff_;  // everything appended since the child was forked
-    pid_t child_ = -1;
+    Buffer buffer_;  // appended but not written yet
+    BackgroundSnapshot snapshot_;
+    Buffer rewriteDiff_;  // everything appended since the snapshot began
 
     std::uint64_t size_ = 0;      // bytes known to be complete commands
     std::uint64_t baseSize_ = 0;  // size after the last rewrite or load

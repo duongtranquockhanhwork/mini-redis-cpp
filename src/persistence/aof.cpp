@@ -2,13 +2,10 @@
 
 #include <fcntl.h>
 #include <sys/file.h>
-#include <sys/prctl.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cerrno>
-#include <csignal>
 #include <cstdio>
 #include <cstring>
 
@@ -44,15 +41,8 @@ bool isCurrent(int fd, const std::string& path) {
 
 }  // namespace
 
-Aof::Aof(std::string path, const Config& config) : path_(std::move(path)), config_(config) {}
-
-Aof::~Aof() {
-    if (rewriting()) {
-        ::kill(child_, SIGKILL);
-        ::waitpid(child_, nullptr, 0);
-        ::unlink(tempPath().c_str());
-    }
-}
+Aof::Aof(std::string path, const Config& config)
+    : path_(std::move(path)), config_(config), snapshot_(path_ + ".rewrite") {}
 
 std::string Aof::lastError() const {
     const int error = writeError_ != 0 ? writeError_ : sync_.error();
@@ -75,7 +65,7 @@ Aof::LoadResult Aof::load(Engine& engine) {
             return result;
         }
     } while (!isCurrent(file_.get(), path_));
-    ::unlink(tempPath().c_str());  // left over from a crash during a rewrite
+    ::unlink(snapshot_.path().c_str());  // left over from a crash during a rewrite
     if (!existed && !syncDirectoryOf(path_)) return failed("cannot sync directory of");
 
     RespParser parser(/*allowInline=*/false);
@@ -177,31 +167,17 @@ bool Aof::close() {
     return ::fdatasync(file_.get()) == 0;
 }
 
-bool Aof::startRewrite(Keyspace& db) {
+bool Aof::startRewrite(const Keyspace& db) {
     if (rewriting()) return false;
-    const pid_t parent = ::getpid();
-    const pid_t child = ::fork();
-    if (child < 0) {
+    if (!snapshot_.start(db)) {
         logLine(std::string("cannot fork for AOF rewrite: ") + std::strerror(errno));
         return false;
     }
-    if (child == 0) {
-        // Let go of the listening socket and never outlive the server;
-        // otherwise a server killed now could not be restarted right away.
-        ::close_range(3, ~0U, 0);
-        ::prctl(PR_SET_PDEATHSIG, SIGKILL);
-        if (::getppid() != parent) ::_exit(1);  // it died before prctl
-        const UniqueFd out(::open(tempPath().c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, kFileMode));
-        const bool ok = out && writeSnapshot(db, out.get()) && ::fsync(out.get()) == 0;
-        // _exit: skip destructors and buffers that belong to the parent.
-        ::_exit(ok ? 0 : 1);
-    }
-    child_ = child;
-    logLine("AOF rewrite started by pid " + std::to_string(child));
+    logLine("AOF rewrite started by pid " + std::to_string(snapshot_.child()));
     return true;
 }
 
-void Aof::tick(Keyspace& db) {
+void Aof::tick(const Keyspace& db) {
     if (rewriting()) finishRewrite();
     if (rewriting() || config_.rewritePercentage == 0 || size_ < config_.rewriteMinSize) return;
     const std::uint64_t threshold = baseSize_ + baseSize_ / 100 * config_.rewritePercentage;
@@ -213,18 +189,15 @@ void Aof::tick(Keyspace& db) {
 }
 
 void Aof::finishRewrite() {
-    int status = 0;
-    const pid_t done = ::waitpid(child_, &status, WNOHANG);
-    if (done == 0) return;
-    child_ = -1;
+    const auto status = snapshot_.poll();
+    if (status == BackgroundSnapshot::Status::Running) return;
     const std::uint64_t before = size_;
-    const bool written = done > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
-    if (written && installRewrite()) {
+    if (status == BackgroundSnapshot::Status::Written && installRewrite()) {
         ++rewrites_;
         logLine("AOF rewrite finished: " + formatMemory(before) + " -> " + formatMemory(size_));
     } else {
         logLine("AOF rewrite failed, keeping the current file");
-        ::unlink(tempPath().c_str());
+        ::unlink(snapshot_.path().c_str());
     }
     rewriteDiff_.clear();
 }
@@ -232,12 +205,12 @@ void Aof::finishRewrite() {
 // Adds what happened since the fork and atomically replaces the old file.
 // Until rename() returns, a crash leaves the old, complete file in place.
 bool Aof::installRewrite() {
-    UniqueFd fresh(::open(tempPath().c_str(), O_RDWR | O_CLOEXEC));
+    UniqueFd fresh(::open(snapshot_.path().c_str(), O_RDWR | O_CLOEXEC));
     if (!fresh || !lockFile(fresh.get()) || ::lseek(fresh.get(), 0, SEEK_END) < 0) return false;
     if (!writeAll(fresh.get(), rewriteDiff_.data(), rewriteDiff_.size())) return false;
     if (::fdatasync(fresh.get()) != 0) return false;
     const off_t size = ::lseek(fresh.get(), 0, SEEK_CUR);
-    if (size < 0 || ::rename(tempPath().c_str(), path_.c_str()) != 0) return false;
+    if (size < 0 || ::rename(snapshot_.path().c_str(), path_.c_str()) != 0) return false;
     syncDirectoryOf(path_);
 
     file_ = std::move(fresh);

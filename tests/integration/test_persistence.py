@@ -149,6 +149,21 @@ class PersistenceTest(unittest.TestCase):
             server.kill()
             server.start()  # the lock died with its owner
 
+    def test_clients_may_leave_while_a_rewrite_begins(self):
+        """The forked child starts with copies of all sockets, so for epoll a closed one lives on."""
+        with Server("--appendonly", "yes") as server, server.client() as c:
+            c.pipeline([("SET", f"k{i}", "x" * 100) for i in range(20000)])
+            for _ in range(60):
+                others = [server.client() for _ in range(20)]
+                for other in others:
+                    other.call("PING")
+                c.send("BGREWRITEAOF")
+                for other in others:
+                    other.close()
+                c.read()
+                self.assertTrue(wait_until(lambda: c.info("aof_rewrite_in_progress") == "0"))
+            self.assertEqual(c.info("connected_clients"), "1")
+
 
 if __name__ == "__main__":
     unittest.main()

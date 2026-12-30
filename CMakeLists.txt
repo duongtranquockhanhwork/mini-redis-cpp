@@ -51,6 +51,7 @@ add_library(core STATIC
   src/net/resp.cpp
   src/net/server.cpp
   src/persistence/aof.cpp
+  src/persistence/background_snapshot.cpp
   src/persistence/background_sync.cpp
   src/persistence/snapshot.cpp
   src/util/memory.cpp

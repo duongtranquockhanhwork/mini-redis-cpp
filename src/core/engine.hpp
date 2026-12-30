@@ -134,6 +134,7 @@ public:
     void resetStats();
     SlowLog& slowLog() { return slowLog_; }
     const std::map<std::uint64_t, Session*>& sessions() const { return sessions_; }
+    std::size_t clientCount() const;  // without replicas
     Dict<Registered>& commands() { return commands_; }
 
     bool shutdownRequested = false;

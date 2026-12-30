@@ -138,7 +138,7 @@ void info(Command& c) {
         out.count("uptime_in_days", uptime / 86400);
     }
     if (out.section("Clients")) {
-        out.count("connected_clients", e.sessions().size());
+        out.count("connected_clients", e.clientCount());
         out.count("maxclients", options.maxClients);
         out.count("blocked_clients", e.blockedClients());
     }

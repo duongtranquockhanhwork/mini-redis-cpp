@@ -47,3 +47,4 @@ jobs:
           docker restart db
           for i in $(seq 20); do docker exec db redis-cli ping && break; sleep 0.5; done
           test "$(docker exec db redis-cli get k)" = v
+      - run: curl -fsS http://localhost:6379/ | grep '<title>mini-redis</title>'

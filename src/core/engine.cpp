@@ -116,6 +116,10 @@ void Engine::close(Session& session) {
     sessions_.erase(session.id);
 }
 
+std::size_t Engine::clientCount() const {
+    return sessions_.size() - (replication_ ? replication_->replicas().size() : 0);
+}
+
 std::size_t Engine::usedMemory() const {
     // Evicting writes DELs to the AOF and to the replicas. If those buffers
     // counted, freeing memory would use memory and eviction could chase its own

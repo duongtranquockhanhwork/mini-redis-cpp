@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>mini-redis</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23257de0'/%3E%3Cpath d='M4 5l3 3-3 3M8.5 11H12' fill='none' stroke='white' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/status.css">
+<script src="/status.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>mini-redis</h1>
+  <p id="about"></p>
+  <p id="state" role="status" data-state="waiting">Connecting</p>
+</header>
+<noscript><p class="note">This page needs JavaScript. <code>redis-cli info</code> shows the same numbers.</p></noscript>
+<main hidden>
+  <section class="card wide" aria-labelledby="rate-title">
+    <h2 id="rate-title">Commands per second</h2>
+    <p class="hero" id="rate"></p>
+    <div class="chart" id="rate-chart"></div>
+  </section>
+  <section class="tiles" aria-label="Right now">
+    <div class="card"><h2>Keys</h2><p class="figure" id="keys"></p><p class="note" id="keys-note"></p></div>
+    <div class="card"><h2>Clients</h2><p class="figure" id="clients"></p><p class="note" id="clients-note"></p></div>
+    <div class="card"><h2>Hit rate</h2><p class="figure" id="hits"></p><p class="note" id="hits-note"></p></div>
+    <div class="card"><h2>Removed keys</h2><p class="figure" id="removed"></p><p class="note" id="removed-note"></p></div>
+  </section>
+  <section class="card" aria-labelledby="commands-title">
+    <h2 id="commands-title">Commands since the start</h2>
+    <div id="no-commands">
+      <p>Nobody has asked for anything yet. Try this in a terminal:</p>
+      <pre id="example"></pre>
+    </div>
+    <table id="commands" hidden>
+      <thead><tr><th scope="col">Command</th><th class="bar"></th><th scope="col">Calls</th><th scope="col">Per second</th><th scope="col">Average time</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <button type="button" id="more" hidden></button>
+  </section>
+  <div class="column">
+    <section class="card" aria-labelledby="memory-title">
+      <h2 id="memory-title">Memory</h2>
+      <p class="figure" id="memory"></p>
+      <p class="note" id="memory-note"></p>
+      <div class="chart small" id="memory-chart"></div>
+    </section>
+    <section class="card" aria-labelledby="disk-title">
+      <h2 id="disk-title">On disk</h2>
+      <p id="disk"></p>
+      <p class="note" id="disk-note"></p>
+    </section>
+    <section class="card" aria-labelledby="copies-title">
+      <h2 id="copies-title">Replication</h2>
+      <p id="copies"></p>
+      <ul id="replicas"></ul>
+      <p class="note" id="copies-note"></p>
+    </section>
+  </div>
+</main>
+</body>
+</html>

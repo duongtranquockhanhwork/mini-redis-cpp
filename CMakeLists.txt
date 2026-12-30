@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(mini-redis VERSION 1.0.0 LANGUAGES CXX)
+project(mini-redis VERSION 1.1.0 LANGUAGES CXX)
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "mini-redis uses epoll and signalfd, so it needs Linux. On Windows use WSL or Docker (see README).")
@@ -28,6 +28,12 @@ endif()
 
 find_package(Threads REQUIRED)
 
+file(READ web/index.html PAGE)
+file(READ web/status.css STYLE)
+file(READ web/status.js SCRIPT)
+configure_file(web/web_files.hpp.in generated/net/web_files.hpp @ONLY)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS web/index.html web/status.css web/status.js)
+
 add_library(core STATIC
   src/commands/commands.cpp
   src/commands/connection.cpp
@@ -51,6 +57,7 @@ add_library(core STATIC
   src/ds/skip_list.cpp
   src/net/resp.cpp
   src/net/server.cpp
+  src/net/status_page.cpp
   src/persistence/aof.cpp
   src/persistence/background_snapshot.cpp
   src/persistence/background_sync.cpp
@@ -61,7 +68,7 @@ add_library(core STATIC
   src/util/memory.cpp
   src/util/siphash.cpp
   src/util/strings.cpp)
-target_include_directories(core PUBLIC src)
+target_include_directories(core PUBLIC src PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_compile_definitions(core PRIVATE MINI_REDIS_VERSION="${PROJECT_VERSION}")
 target_link_libraries(core PUBLIC Threads::Threads)
 

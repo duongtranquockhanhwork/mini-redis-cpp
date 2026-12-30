@@ -101,10 +101,12 @@ RespParser::Status RespParser::parseInline() {
         slices_.push_back({i, stop - i});
         i = line.find_first_not_of(kSpace, stop);
     }
-    // Any web page can make a browser POST to a port on this machine, with commands hidden in the body.
-    // The request line comes first, so stopping there means none of them run.
+    // Any web page can make a browser POST to a port on this machine, with
+    // commands hidden in the body. The request line comes first, so none of
+    // them run if it ends the use of this protocol.
     if (slices_.size() == 3 && text.substr(slices_[2].offset).starts_with("HTTP/")) {
-        return fail("this is not an HTTP server");
+        slices_.clear();
+        return Status::Http;
     }
     cursor_ = end + 1;
     return Status::Ready;

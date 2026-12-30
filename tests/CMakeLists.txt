@@ -14,7 +14,7 @@ add_test(NAME unit COMMAND unit-tests)
 
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
-  foreach(suite server persistence replication differential)
+  foreach(suite server persistence replication status_page differential)
     add_test(NAME ${suite}
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/test_${suite}.py -v)
     set_tests_properties(${suite} PROPERTIES

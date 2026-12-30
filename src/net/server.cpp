@@ -13,6 +13,7 @@
 #include <csignal>
 #include <cstring>
 
+#include "net/status_page.hpp"
 #include "persistence/aof.hpp"
 #include "replication/replication.hpp"
 #include "util/log.hpp"
@@ -284,6 +285,13 @@ void Server::executeInput(Client& client) {
         client.parser.allowLarge(client.authenticated);
         const RespParser::Status status = client.parser.next();
         if (status == RespParser::Status::NeedMore) break;
+        if (status == RespParser::Status::Http) {
+            if (const auto answer = answerHttp(engine_, client.parser.input().view())) {
+                client.out.append(*answer);
+                client.closeAfterReply = true;
+            }
+            break;
+        }
         if (status == RespParser::Status::Error) {
             client.reply().error("ERR " + client.parser.error());
             client.closeAfterReply = true;

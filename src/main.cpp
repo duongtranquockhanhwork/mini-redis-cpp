@@ -21,6 +21,7 @@ constexpr const char* kUsage =
     "  --port 6379\n"
     "  --maxclients 10000\n"
     "  --requirepass \"\"             password that clients have to send\n"
+    "  --status-page yes            show numbers at http://localhost:<port>/\n"
     "  --maxmemory 0                e.g. 100mb; 0 means no limit\n"
     "  --maxmemory-policy noeviction | allkeys-lru | allkeys-random |\n"
     "                     volatile-lru | volatile-ttl\n"

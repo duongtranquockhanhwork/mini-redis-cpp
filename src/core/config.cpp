@@ -63,6 +63,13 @@ bool assignText(Text text, std::string& out) {
     return true;
 }
 
+std::string yesOrNo(bool on) { return on ? "yes" : "no"; }
+
+bool assignSwitch(Text text, bool& on) {
+    on = equalsIgnoreCase(text, "yes");
+    return on || equalsIgnoreCase(text, "no");
+}
+
 struct Option {
     const char* name;
     bool atRuntime;  // may be changed with CONFIG SET
@@ -85,11 +92,10 @@ constexpr Option kOptions[] = {
      [](Config& c, Text v) { return assignByName(kPolicies, v, c.evictionPolicy); }},
     {"maxmemory-samples", true, [](const Config& c) { return std::to_string(c.evictionSamples); },
      [](Config& c, Text v) { return assignNumber(v, 1, 64, c.evictionSamples); }},
-    {"appendonly", false, [](const Config& c) { return std::string(c.appendOnly ? "yes" : "no"); },
-     [](Config& c, Text v) {
-         c.appendOnly = equalsIgnoreCase(v, "yes");
-         return c.appendOnly || equalsIgnoreCase(v, "no");
-     }},
+    {"status-page", true, [](const Config& c) { return yesOrNo(c.statusPage); },
+     [](Config& c, Text v) { return assignSwitch(v, c.statusPage); }},
+    {"appendonly", false, [](const Config& c) { return yesOrNo(c.appendOnly); },
+     [](Config& c, Text v) { return assignSwitch(v, c.appendOnly); }},
     {"appendfilename", false, [](const Config& c) { return c.appendFile; },
      [](Config& c, Text v) { return assignText(v, c.appendFile); }},
     {"appendfsync", true, [](const Config& c) { return nameOf(kFsync, c.fsync); },

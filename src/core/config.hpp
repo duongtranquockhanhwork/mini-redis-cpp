@@ -27,6 +27,8 @@ struct Config {
     std::uint64_t rewritePercentage = 100;  // 0 disables automatic rewrites
     std::uint64_t rewriteMinSize = 64ULL << 20;
 
+    bool statusPage = true;  // for browsers, see net/status_page.hpp
+
     std::string replicaOf;        // "host port" of the primary, empty for none
     std::string primaryPassword;  // to log in there
     std::size_t replicationBacklog = 1ULL << 20;

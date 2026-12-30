@@ -22,14 +22,15 @@ using Args = std::span<const std::string_view>;
 // decides to store something.
 class RespParser {
 public:
-    enum class Status { NeedMore, Ready, Error };
+    enum class Status { NeedMore, Ready, Error, Http };
 
     explicit RespParser(bool allowInline = true) : allowInline_(allowInline) {}
 
     Buffer& input() { return input_; }
 
     // Ready: args() holds one command, valid until the next call to next() or
-    // write to input(). Error: the stream is unusable, see error().
+    // write to input(). Error: the stream is unusable, see error(). Http: it is
+    // not our protocol but a request from a browser, still complete in input().
     Status next();
     Args args() const { return args_; }
     // The same command as it was sent.

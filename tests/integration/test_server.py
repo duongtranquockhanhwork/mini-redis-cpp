@@ -62,9 +62,7 @@ class ServerTest(unittest.TestCase):
         for body in (b"FLUSHALL\r\n", encode("FLUSHALL")):
             c = self.client()
             c.sock.sendall(b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
-            self.assertIn("not an HTTP server", str(c.read()))
-            with self.assertRaises(ConnectionError):
-                c.read()
+            self.assertEqual(c.file.readline(), b"HTTP/1.1 405 Method Not Allowed\r\n")
         self.assertEqual(self.client().call("GET", "k"), b"v")
 
     def test_replies_arrive_after_client_stops_sending(self):

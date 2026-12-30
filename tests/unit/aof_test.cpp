@@ -89,13 +89,14 @@ TEST(aof_recovers_from_truncation_at_every_byte) {
         std::size_t complete = 0;
         while (complete + 1 < boundaries.size() && boundaries[complete + 1] <= cut) ++complete;
 
-        Persistent p(dir.file());
-        CHECK(p.loaded.ok);
-        CHECK_EQ(p.loaded.commands, std::uint64_t{complete});
-        CHECK_EQ(p.loaded.truncatedBytes, std::uint64_t{cut - boundaries[complete]});
-        p.run("SET after crash");
-        CHECK(p.aof.close());
-
+        {
+            Persistent p(dir.file());
+            CHECK(p.loaded.ok);
+            CHECK_EQ(p.loaded.commands, std::uint64_t{complete});
+            CHECK_EQ(p.loaded.truncatedBytes, std::uint64_t{cut - boundaries[complete]});
+            p.run("SET after crash");
+            CHECK(p.aof.close());
+        }
         Persistent again(dir.file());
         CHECK(again.loaded.ok);
         CHECK_EQ(again.run("GET after"), "$5\r\ncrash\r\n");

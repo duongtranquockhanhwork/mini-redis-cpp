@@ -1,6 +1,7 @@
 #include "persistence/aof.hpp"
 
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -29,6 +30,18 @@ bool syncDirectoryOf(const std::string& path) {
     return fd && ::fsync(fd.get()) == 0;
 }
 
+// Two servers appending to one file would destroy it. The kernel drops the lock when the last descriptor is
+// closed, so a crash never leaves a stale one behind.
+bool lockFile(int fd) { return ::flock(fd, LOCK_EX | LOCK_NB) == 0; }
+
+// Whether path still names the open file; a rewrite replaces it by renaming.
+bool isCurrent(int fd, const std::string& path) {
+    struct stat open {};
+    struct stat named {};
+    return ::fstat(fd, &open) == 0 && ::stat(path.c_str(), &named) == 0 && open.st_ino == named.st_ino &&
+           open.st_dev == named.st_dev;
+}
+
 }  // namespace
 
 Aof::Aof(std::string path, const Config& config) : path_(std::move(path)), config_(config) {}
@@ -52,11 +65,17 @@ Aof::LoadResult Aof::load(Engine& engine) {
         result.error = what + " " + path_ + ": " + std::strerror(errno);
         return result;
     };
-    ::unlink(tempPath().c_str());  // left over from a crash during a rewrite
     const bool existed = ::access(path_.c_str(), F_OK) == 0;
-    // Not O_APPEND: the offset is tracked here so a failed write can be undone.
-    file_ = UniqueFd(::open(path_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, kFileMode));
-    if (!file_) return failed("cannot open");
+    do {
+        // Not O_APPEND: the offset is tracked here so a failed write can be undone.
+        file_ = UniqueFd(::open(path_.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, kFileMode));
+        if (!file_) return failed("cannot open");
+        if (!lockFile(file_.get())) {
+            result.error = path_ + " is in use by another server";
+            return result;
+        }
+    } while (!isCurrent(file_.get(), path_));
+    ::unlink(tempPath().c_str());  // left over from a crash during a rewrite
     if (!existed && !syncDirectoryOf(path_)) return failed("cannot sync directory of");
 
     RespParser parser(/*allowInline=*/false);
@@ -209,7 +228,7 @@ void Aof::finishRewrite() {
 // Until rename() returns, a crash leaves the old, complete file in place.
 bool Aof::installRewrite() {
     UniqueFd fresh(::open(tempPath().c_str(), O_RDWR | O_CLOEXEC));
-    if (!fresh || ::lseek(fresh.get(), 0, SEEK_END) < 0) return false;
+    if (!fresh || !lockFile(fresh.get()) || ::lseek(fresh.get(), 0, SEEK_END) < 0) return false;
     if (!writeAll(fresh.get(), rewriteDiff_.data(), rewriteDiff_.size())) return false;
     if (::fdatasync(fresh.get()) != 0) return false;
     const off_t size = ::lseek(fresh.get(), 0, SEEK_CUR);

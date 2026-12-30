@@ -7,7 +7,7 @@ import subprocess
 import time
 import unittest
 
-from harness import ReplyError, Server, wait_until
+from harness import ReplyError, Server, free_port, wait_until
 
 
 class PersistenceTest(unittest.TestCase):
@@ -113,6 +113,21 @@ class PersistenceTest(unittest.TestCase):
             self.assertIn("Address already in use", second.stderr)
             with server.client() as c:
                 self.assertEqual(c.call("GET", "k"), b"v")
+
+    def test_second_server_on_same_file_is_refused(self):
+        with Server("--appendonly", "yes") as server:
+            with server.client() as c:
+                c.call("SET", "k", "v")
+                for _ in range(2):  # the second time the file is a fresh one from a rewrite
+                    second = subprocess.run([*server.command, "--port", str(free_port()), "--appendonly", "yes"],
+                                            cwd=server.dir, capture_output=True, text=True, timeout=20)
+                    self.assertEqual(second.returncode, 1)
+                    self.assertIn("in use by another server", second.stderr)
+                    c.call("BGREWRITEAOF")
+                    self.assertTrue(wait_until(lambda: c.info("aof_rewrite_in_progress") == "0"))
+                self.assertEqual(c.info("aof_rewrites"), "2")
+            server.kill()
+            server.start()  # the lock died with its owner
 
 
 if __name__ == "__main__":

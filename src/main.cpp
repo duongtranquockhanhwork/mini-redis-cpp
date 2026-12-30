@@ -6,7 +6,9 @@
 #include "core/engine.hpp"
 #include "net/server.hpp"
 #include "persistence/aof.hpp"
+#include "replication/replication.hpp"
 #include "util/log.hpp"
+#include "util/strings.hpp"
 
 namespace {
 
@@ -28,6 +30,9 @@ constexpr const char* kUsage =
     "  --appendfsync everysec       always | everysec | no\n"
     "  --auto-aof-rewrite-percentage 100\n"
     "  --auto-aof-rewrite-min-size 64mb\n"
+    "  --replicaof host port        start as a copy of another server\n"
+    "  --masterauth \"\"              password of that server\n"
+    "  --repl-backlog-size 1mb      changes kept for replicas that reconnect\n"
     "  --slowlog-log-slower-than 10000   in microseconds; -1 turns it off\n"
     "  --slowlog-max-len 128\n";
 
@@ -44,15 +49,20 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
-    for (int i = first; i < argc; i += 2) {
-        const std::string_view name = argv[i];
+    while (first < argc) {
+        const std::string_view name = argv[first++];
         if (name == "--help" || name == "-h") {
             std::fputs(kUsage, stdout);
             return 0;
         }
-        const bool wellFormed = name.starts_with("--") && i + 1 < argc;
-        if (!wellFormed || config.set(name.substr(2), argv[i + 1], false) != Config::SetResult::Ok) {
-            std::fprintf(stderr, "bad option: %s %s\n\n%s", argv[i], i + 1 < argc ? argv[i + 1] : "", kUsage);
+        bool ok = name.starts_with("--") && first < argc;
+        std::string value = ok ? argv[first++] : "";
+        // As in "--replicaof host port".
+        while (ok && first < argc && argv[first][0] != '-') value.append(" ").append(argv[first++]);
+        ok = ok && config.set(name.substr(2), value, false) == Config::SetResult::Ok;
+        if (!ok) {
+            std::fprintf(stderr, "bad option: %.*s %s\n\n%s", static_cast<int>(name.size()), name.data(),
+                         value.c_str(), kUsage);
             return 2;
         }
     }
@@ -81,6 +91,18 @@ int main(int argc, char** argv) {
         logLine("replayed " + std::to_string(loaded.commands) + " commands, " +
                 std::to_string(engine.db().size()) + " keys");
         engine.attachAof(aof.get());
+    }
+
+    Replication replication(engine);
+    engine.attachReplication(&replication);
+    if (const std::string primary = engine.config().replicaOf; !primary.empty()) {
+        const std::size_t space = primary.find(' ');
+        const auto port = parseInt(primary.substr(std::min(space, primary.size() - 1) + 1));
+        if (space == std::string::npos || !port || *port < 1 || *port > 65535) {
+            logLine("replicaof: expected \"host port\", got \"" + primary + "\"");
+            return 2;
+        }
+        replication.follow(primary.substr(0, space), static_cast<std::uint16_t>(*port));
     }
     return server.run();
 }

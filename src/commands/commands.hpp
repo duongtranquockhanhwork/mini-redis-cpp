@@ -26,6 +26,7 @@ std::span<const CommandSpec> zsetCommands();
 std::span<const CommandSpec> pubsubCommands();
 std::span<const CommandSpec> transactionCommands();
 std::span<const CommandSpec> connectionCommands();
+std::span<const CommandSpec> replicationCommands();
 std::span<const CommandSpec> serverCommands();
 
 constexpr unsigned kStore = kWrite | kGrows;

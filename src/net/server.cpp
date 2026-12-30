@@ -14,6 +14,7 @@
 #include <cstring>
 
 #include "persistence/aof.hpp"
+#include "replication/replication.hpp"
 #include "util/log.hpp"
 
 namespace mr {
@@ -126,6 +127,7 @@ int Server::run() {
             std::to_string(engine_.config().port));
 
     while (!engine_.shutdownRequested) {
+        watchPrimaryLink();
         const int count =
             ::epoll_wait(epoll_.get(), events_.data(), static_cast<int>(events_.size()), waitTimeout());
         if (count < 0 && errno != EINTR) {
@@ -133,6 +135,8 @@ int Server::run() {
             return 1;
         }
         engine_.syncClock();
+        PrimaryLink* const link = engine_.replication() ? engine_.replication()->link() : nullptr;
+        const int linkFd = link ? link->fd() : -1;
         for (int i = 0; i < count; ++i) {
             const epoll_event& event = events_[static_cast<std::size_t>(i)];
             const int fd = event.data.fd;
@@ -141,6 +145,9 @@ int Server::run() {
             } else if (fd == signals_.get()) {
                 logLine("signal received, shutting down");
                 engine_.shutdownRequested = true;
+            } else if (fd == linkFd) {
+                // A command earlier in this round may have replaced the link.
+                if (engine_.replication()->link() == link) link->onEvent(event.events);
             } else {
                 // Clients are only freed at the end of the round, so this fd
                 // cannot have been reused by another client in the meantime.
@@ -176,7 +183,8 @@ int Server::run() {
 int Server::waitTimeout() const {
     if (!ready_.empty()) return 0;
     std::int64_t timeout = std::min<std::int64_t>(engine_.idleMillis().value_or(-1), 60'000);
-    if (engine_.aof() && engine_.aof()->needsTick()) {
+    if ((engine_.aof() && engine_.aof()->needsTick()) ||
+        (engine_.replication() && engine_.replication()->needsTick())) {
         timeout = timeout < 0 ? 100 : std::min<std::int64_t>(timeout, 100);
     }
     return static_cast<int>(timeout);
@@ -185,6 +193,25 @@ int Server::waitTimeout() const {
 void Server::housekeeping() {
     engine_.housekeeping();
     if (engine_.aof()) engine_.aof()->tick(engine_.db());
+    if (engine_.replication()) engine_.replication()->tick();
+}
+
+// The link comes and goes on its own schedule, so epoll is brought up to date
+// before every wait. A closed socket leaves epoll by itself.
+void Server::watchPrimaryLink() {
+    PrimaryLink* link = engine_.replication() ? engine_.replication()->link() : nullptr;
+    if (link == nullptr || link->fd() < 0) {
+        linkNumber_ = 0;
+        return;
+    }
+    const bool isNew = linkNumber_ != link->connectionNumber();
+    if (!isNew && linkInterest_ == link->interest()) return;
+    linkNumber_ = link->connectionNumber();
+    linkInterest_ = link->interest();
+    epoll_event event{};
+    event.events = linkInterest_;
+    event.data.fd = link->fd();
+    ::epoll_ctl(epoll_.get(), isNew ? EPOLL_CTL_ADD : EPOLL_CTL_MOD, link->fd(), &event);
 }
 
 void Server::acceptClients() {
@@ -248,7 +275,9 @@ void Server::executeInput(Client& client) {
     client.paused = false;
     engine_.refreshClock();
     while (!client.closeAfterReply && !client.dead) {
-        if (client.blocked || client.out.size() > kPauseOutput) {
+        // Not so for a replica: its reports show that it is still there, however
+        // far behind it is.
+        if (client.blocked || (client.out.size() > kPauseOutput && !client.isReplica)) {
             client.paused = true;
             break;
         }
@@ -294,6 +323,7 @@ void Server::sendTo(Client& client) {
     if (client.out.empty()) {
         if (client.closeAfterReply) return kill(client);
         if (client.paused && !client.blocked) executeInput(client);
+        if (client.isReplica) engine_.replication()->continueCopy(client);
     }
     updateInterest(client);
 }

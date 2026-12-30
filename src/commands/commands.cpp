@@ -17,6 +17,7 @@ std::vector<CommandGroup> commandGroups() {
         {"pubsub", pubsubCommands()},
         {"transactions", transactionCommands()},
         {"connection", connectionCommands()},
+        {"replication", replicationCommands()},
         {"server", serverCommands()},
     };
 }

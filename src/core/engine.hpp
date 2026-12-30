@@ -19,6 +19,7 @@
 namespace mr {
 
 class Aof;
+class Replication;
 
 // Commands per second without a timer: counts per second of the clock and
 // reports the last complete one.
@@ -82,6 +83,10 @@ public:
     std::string replay(Session& session, Args args);
     void attachAof(Aof* aof) { aof_ = aof; }
     Aof* aof() { return aof_; }
+    void attachReplication(Replication* replication) { replication_ = replication; }
+    Replication* replication() { return replication_; }
+    // Passes a command on to the replicas, but not to the AOF.
+    void forward(Args args);
 
     // Commands need two clocks: the date for deadlines, and one that never
     // jumps for measuring. Both are read once per event loop round; in between
@@ -102,7 +107,7 @@ public:
     // millisecond: lowering maxmemory on a large dataset takes millions of
     // evictions. Returns false if the policy found nothing to evict.
     bool makeRoom();
-    bool overMemoryLimit() const { return config_.maxMemory > 0 && usedMemory() > config_.maxMemory; }
+    bool overMemoryLimit() const;
     std::size_t usedMemory() const;
 
     // Transactions and blocking commands
@@ -114,6 +119,7 @@ public:
     bool watchedKeyChanged(Session& session);
     // Ends the waiting of a blocked client. An empty error means "timed out".
     void unblock(Session& session, std::string_view error);
+    void unblockAll(std::string_view error);
     // The connection is gone, so nothing may be taken out of a list for it.
     void stopWaiting(Session& session) { waiting_.leave(session); }
     std::size_t blockedClients() const { return waiting_.size(); }
@@ -136,12 +142,13 @@ private:
     // nullptr after setting error.
     Registered* lookup(Args args, std::string& error);
     // Why this client may not run this command now; empty if it may.
-    std::string refusal(const Session& session, const CommandSpec& spec);
+    std::string refusal(const Session& session, const Registered& command);
     void run(Session& session, Registered& command, Args args);
     // Returns false if the command has to wait (again).
     bool retry(Session& session, bool mayWait);
     void serveWaiting();
 
+    bool isRecording() const;
     // The log is a list of changes ("effects") rather than requests. They are
     // collected while a command or a transaction runs and handed on at the end.
     void log(Args args);
@@ -161,6 +168,7 @@ private:
     WaitingRoom waiting_;
 
     Aof* aof_ = nullptr;
+    Replication* replication_ = nullptr;
     Buffer effects_;
     std::size_t effectCount_ = 0;
 

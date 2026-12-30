@@ -1,6 +1,7 @@
 #include <limits>
 
 #include "commands/commands.hpp"
+#include "replication/replication.hpp"
 
 namespace mr {
 namespace {
@@ -111,13 +112,14 @@ void hello(Command& c) {
     reply.bulk("mode");
     reply.bulk("standalone");
     reply.bulk("role");
-    reply.bulk("master");
+    reply.bulk(c.engine.replication() && c.engine.replication()->link() ? "replica" : "master");
     reply.bulk("modules");
     reply.array(0);
 }
 
 void reset(Command& c) {
     Session& session = c.session;
+    if (session.isReplica) return void(c.fail("ERR can only reset normal client connections"));
     session.transaction.reset();
     c.engine.unwatchAll(session);
     c.engine.pubsub().removeSession(session);
@@ -130,6 +132,7 @@ void reset(Command& c) {
 
 std::string describe(const Session& session, std::int64_t now) {
     std::string flags;
+    if (session.isReplica) flags += 'S';
     if (session.monitoring) flags += 'O';
     if (session.subscriptionCount() > 0) flags += 'P';
     if (session.transaction) flags += 'x';

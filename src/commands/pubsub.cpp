@@ -48,7 +48,10 @@ void punsubscribe(Command& c) {
     if (names.empty()) confirm(c, "punsubscribe", std::nullopt);
 }
 
-void publish(Command& c) { c.reply.integer(c.engine.pubsub().publish(c.args[1], c.args[2])); }
+void publish(Command& c) {
+    c.engine.forward(std::array<std::string_view, 3>{"PUBLISH", c.args[1], c.args[2]});
+    c.reply.integer(c.engine.pubsub().publish(c.args[1], c.args[2]));
+}
 
 void pubsub(Command& c) {
     PubSub& hub = c.engine.pubsub();

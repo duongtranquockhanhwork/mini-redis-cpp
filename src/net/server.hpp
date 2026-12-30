@@ -61,6 +61,7 @@ private:
     void housekeeping();
     void enqueue(Client& client);
     void updateInterest(Client& client);
+    void watchPrimaryLink();
     void kill(Client& client);
     void freeDeadClients();
 
@@ -72,6 +73,8 @@ private:
     std::vector<Client*> ready_;                    // have output or paused input to process
     std::vector<int> dead_;
     std::uint64_t nextId_ = 1;
+    std::uint64_t linkNumber_ = 0;  // of the connection to a primary that epoll knows
+    std::uint32_t linkInterest_ = 0;
     std::array<epoll_event, 256> events_{};
 };
 

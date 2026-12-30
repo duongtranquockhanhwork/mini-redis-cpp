@@ -5,6 +5,7 @@
 #include "commands/commands.hpp"
 #include "core/memory_usage.hpp"
 #include "persistence/aof.hpp"
+#include "replication/replication.hpp"
 #include "util/memory.hpp"
 
 namespace mr {
@@ -90,6 +91,35 @@ private:
     std::string text_;
 };
 
+void describeReplication(InfoText& out, const Replication& replication, std::int64_t now) {
+    const ChangeStream& stream = replication.stream();
+    const PrimaryLink* link = replication.link();
+    out.line("role", link ? "slave" : "master");
+    if (link) {
+        out.line("master_host", link->host());
+        out.count("master_port", link->port());
+        out.line("master_link_status", link->state() == PrimaryLink::State::Following ? "up" : "down");
+        out.count("master_last_io_seconds_ago", link->secondsSinceContact(now));
+        out.count("master_sync_in_progress", int{link->state() == PrimaryLink::State::Copying});
+        out.count("slave_repl_offset", stream.offset());
+        out.count("slave_read_only", 1);
+    }
+    out.count("connected_slaves", replication.replicas().size());
+    int number = 0;
+    for (const auto& [session, replica] : replication.replicas()) {
+        const bool online = replica.stage == Replication::Stage::Following;
+        out.line("slave" + std::to_string(number++),
+                 "ip=" + replica.host + ",port=" + std::to_string(replica.port) + ",state=" +
+                     (online ? "online" : "wait_bgsave") + ",offset=" + std::to_string(replica.confirmed) +
+                     ",lag=" + std::to_string((now - replica.lastSeen) / 1000));
+    }
+    out.line("master_replid", stream.id());
+    out.line("master_replid2", stream.previousId().empty() ? std::string(40, '0') : stream.previousId());
+    out.count("master_repl_offset", stream.offset());
+    out.count("second_repl_offset",
+              stream.previousId().empty() ? -1 : static_cast<std::int64_t>(stream.previousEnd()));
+}
+
 void info(Command& c) {
     Engine& e = c.engine;
     const Stats& s = e.stats();
@@ -144,6 +174,9 @@ void info(Command& c) {
         out.count("evicted_keys", s.evictedKeys);
         out.count("keyspace_hits", s.keyspaceHits);
         out.count("keyspace_misses", s.keyspaceMisses);
+    }
+    if (const Replication* replication = e.replication(); replication && out.section("Replication")) {
+        describeReplication(out, *replication, c.db.now());
     }
     if (out.section("Commandstats")) {
         e.commands().forEach([&](const auto& entry) {

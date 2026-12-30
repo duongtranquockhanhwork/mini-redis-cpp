@@ -36,6 +36,7 @@ add_library(core STATIC
   src/commands/keys.cpp
   src/commands/lists.cpp
   src/commands/pubsub.cpp
+  src/commands/replication.cpp
   src/commands/server.cpp
   src/commands/sets.cpp
   src/commands/strings.cpp
@@ -54,6 +55,9 @@ add_library(core STATIC
   src/persistence/background_snapshot.cpp
   src/persistence/background_sync.cpp
   src/persistence/snapshot.cpp
+  src/replication/change_stream.cpp
+  src/replication/primary_link.cpp
+  src/replication/replication.cpp
   src/util/memory.cpp
   src/util/siphash.cpp
   src/util/strings.cpp)

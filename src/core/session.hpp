@@ -63,6 +63,7 @@ struct Session {
     bool resp3 = false;
     bool authenticated = true;
     bool monitoring = false;
+    bool isReplica = false;
     bool closeAfterReply = false;
 
     StringSet channels;

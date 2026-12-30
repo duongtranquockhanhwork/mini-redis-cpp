@@ -27,6 +27,10 @@ struct Config {
     std::uint64_t rewritePercentage = 100;  // 0 disables automatic rewrites
     std::uint64_t rewriteMinSize = 64ULL << 20;
 
+    std::string replicaOf;        // "host port" of the primary, empty for none
+    std::string primaryPassword;  // to log in there
+    std::size_t replicationBacklog = 1ULL << 20;
+
     std::int64_t slowLogMicros = 10'000;  // negative disables the slow log
     std::size_t slowLogLength = 128;
 

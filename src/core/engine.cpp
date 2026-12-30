@@ -5,6 +5,7 @@
 
 #include "commands/commands.hpp"
 #include "persistence/aof.hpp"
+#include "replication/replication.hpp"
 #include "util/memory.hpp"
 #include "util/strings.hpp"
 
@@ -111,15 +112,24 @@ void Engine::close(Session& session) {
     waiting_.leave(session);
     unwatchAll(session);
     setMonitoring(session, false);
+    if (replication_) replication_->remove(session);
     sessions_.erase(session.id);
 }
 
 std::size_t Engine::usedMemory() const {
-    // Evicting writes DELs to the AOF buffer. If that buffer counted, freeing
-    // memory would use memory and eviction could chase its own tail.
+    // Evicting writes DELs to the AOF and to the replicas. If those buffers
+    // counted, freeing memory would use memory and eviction could chase its own
+    // tail.
     const std::size_t total = allocatedBytes();
-    const std::size_t aof = aof_ ? aof_->bufferedCapacity() : 0;
-    return total > aof ? total - aof : 0;
+    const std::size_t buffers =
+        (aof_ ? aof_->bufferedCapacity() : 0) + (replication_ ? replication_->memory() : 0);
+    return total > buffers ? total - buffers : 0;
+}
+
+bool Engine::overMemoryLimit() const {
+    // A replica holds whatever its primary does; evicting is up to that one.
+    if (replication_ && replication_->link()) return false;
+    return config_.maxMemory > 0 && usedMemory() > config_.maxMemory;
 }
 
 bool Engine::makeRoom() {
@@ -180,7 +190,8 @@ Engine::Registered* Engine::lookup(Args args, std::string& error) {
     return &entry->value;
 }
 
-std::string Engine::refusal(const Session& session, const CommandSpec& spec) {
+std::string Engine::refusal(const Session& session, const Registered& command) {
+    const CommandSpec& spec = command.spec;
     unsigned flags = spec.flags;
     if (!session.authenticated && !(flags & kBeforeAuth)) return "NOAUTH Authentication required.";
     if (session.transaction) {
@@ -190,6 +201,15 @@ std::string Engine::refusal(const Session& session, const CommandSpec& spec) {
     if (session.subscriptionCount() > 0 && !session.resp3 && !(flags & kWhileSubscribed)) {
         return "ERR Can't execute '" + std::string(spec.name) +
                "': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context";
+    }
+    const bool usesData = command.group != "connection" && command.group != "server" &&
+                          command.group != "replication" && command.group != "pubsub";
+    if (usesData && session.isReplica) return "ERR Replica can't interact with the keyspace";
+    if (replication_ && replication_->link()) {
+        if (flags & kWrite) return "READONLY You can't write against a read only replica.";
+        if (usesData && !replication_->hasDataset()) {
+            return "LOADING The server is copying the dataset of its primary";
+        }
     }
     if ((flags & kWrite) && aof_ && !aof_->healthy()) {
         return "MISCONF Errors writing to the AOF file: " + aof_->lastError();
@@ -207,7 +227,7 @@ void Engine::execute(Session& session, Args args) {
     Registered* command = lookup(args, error);
     if (command) {
         session.lastCommand = command->spec.name;
-        error = refusal(session, command->spec);
+        error = refusal(session, *command);
     }
     if (!error.empty()) {
         if (session.transaction && command && command->spec.name == "exec") {
@@ -318,6 +338,10 @@ void Engine::unblock(Session& session, std::string_view error) {
     session.onOutput();
 }
 
+void Engine::unblockAll(std::string_view error) {
+    for (Session* session : waiting_.everyone()) unblock(*session, error);
+}
+
 void Engine::keyChanged(std::string_view key) {
     if (!watchers_.empty()) {
         if (const auto* sessions = watchers_.find(key)) {
@@ -353,21 +377,35 @@ bool Engine::watchedKeyChanged(Session& session) {
     return session.watchedKeyChanged;
 }
 
+bool Engine::isRecording() const { return aof_ || (replication_ && replication_->recording()); }
+
 void Engine::log(Args args) {
-    if (aof_ == nullptr) return;
+    if (!isRecording()) return;
     encodeCommand(effects_, args);
     ++effectCount_;
 }
 
 void Engine::commitLog(bool asTransaction) {
     if (effectCount_ == 0) return;
-    // A crash between two of these commands must not leave half a transaction.
+    // Nobody must ever see half a transaction, neither after a crash nor on a
+    // replica.
+    const auto write = [this](std::string_view bytes) {
+        if (aof_) aof_->append(bytes);
+        if (replication_ && replication_->recording()) replication_->append(bytes);
+    };
     const bool wrap = asTransaction && effectCount_ > 1;
-    if (wrap) aof_->append("*1\r\n$5\r\nMULTI\r\n");
-    aof_->append(effects_.view());
-    if (wrap) aof_->append("*1\r\n$4\r\nEXEC\r\n");
+    if (wrap) write("*1\r\n$5\r\nMULTI\r\n");
+    write(effects_.view());
+    if (wrap) write("*1\r\n$4\r\nEXEC\r\n");
     effects_.clear();
     effectCount_ = 0;
+}
+
+void Engine::forward(Args args) {
+    if (replication_ == nullptr || !replication_->recording()) return;
+    Buffer encoded;
+    encodeCommand(encoded, args);
+    replication_->append(encoded.view());
 }
 
 void Engine::resetStats() {

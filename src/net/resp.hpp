@@ -32,6 +32,8 @@ public:
     // write to input(). Error: the stream is unusable, see error().
     Status next();
     Args args() const { return args_; }
+    // The same command as it was sent.
+    std::string_view raw() const { return input_.view().substr(0, cursor_); }
     const std::string& error() const { return error_; }
 
     // Clients that still have to log in may only send small commands, so that

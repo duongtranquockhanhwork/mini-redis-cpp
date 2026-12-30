@@ -99,9 +99,11 @@ public:
         moved_ = 0;
     }
 
-    // f must not modify the table.
+    // f must not add or erase entries, but it may look them up: moving buckets
+    // is suspended meanwhile, or the walk would miss what moves behind it.
     template <class F>
     void forEach(F&& f) const {
+        const Pause pause(walks_);
         for (const Table& table : tables_) {
             for (std::size_t i = 0; i < table.count(); ++i) emitBucket(table, i, f);
         }
@@ -156,7 +158,7 @@ public:
     // Moves up to `buckets` non-empty buckets. Empty ones are cheap but not
     // free, so their number is capped too.
     void rehashStep(std::size_t buckets = 1) {
-        if (!rehashing()) return;
+        if (!rehashing() || walks_ > 0) return;
         Table& from = tables_[0];
         Table& to = tables_[1];
         std::size_t emptyBudget = buckets * 10;
@@ -188,6 +190,14 @@ public:
 
 private:
     static constexpr std::size_t kMinBuckets = 4;
+
+    struct Pause {
+        explicit Pause(int& count) : walks(count) { ++walks; }
+        ~Pause() { --walks; }
+        Pause(const Pause&) = delete;
+        Pause& operator=(const Pause&) = delete;
+        int& walks;
+    };
 
     struct Table {
         struct Release {
@@ -255,6 +265,7 @@ private:
 
     Table tables_[2];        // [1] is only allocated while a resize is running
     std::size_t moved_ = 0;  // buckets of tables_[0] already drained
+    mutable int walks_ = 0;  // calls of forEach that are running
 };
 
 }  // namespace mr

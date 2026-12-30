@@ -28,9 +28,16 @@ void countedFree(void* p) noexcept {
 
 }  // namespace
 
-// The array and nothrow forms in the standard library forward to these two.
-// Over-aligned forms are not replaced; nothing here allocates such types.
+// The array forms in the standard library forward to these. Over-aligned forms
+// are not replaced; nothing here allocates such types.
 void* operator new(std::size_t size) { return countedAlloc(size); }
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+    try {
+        return countedAlloc(size);
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+}
 void operator delete(void* p) noexcept { countedFree(p); }
 void operator delete(void* p, std::size_t) noexcept { countedFree(p); }
 

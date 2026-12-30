@@ -3,18 +3,20 @@
 namespace mr {
 
 bool Keyspace::isExpired(const Entry& entry) const {
-    if (!expiryEnabled_ || entry.value.expirySlot == Object::kNoExpiry) return false;
+    if (mode_ == ExpiryMode::Ignore || entry.value.expirySlot == Object::kNoExpiry) return false;
     return *expiry_.deadline(entry) <= now_;
 }
 
-Keyspace::Entry* Keyspace::find(std::string_view key) {
+Keyspace::Entry* Keyspace::peek(std::string_view key) {
     Entry* entry = dict_.find(key);
-    if (entry == nullptr) return nullptr;
-    if (isExpired(*entry)) {
-        removeOwn(*entry, Removal::Expired);
-        return nullptr;
-    }
-    touch(*entry);
+    if (entry == nullptr || !isExpired(*entry)) return entry;
+    if (mode_ == ExpiryMode::Remove) removeOwn(*entry, Removal::Expired);
+    return nullptr;
+}
+
+Keyspace::Entry* Keyspace::find(std::string_view key) {
+    Entry* entry = peek(key);
+    if (entry) touch(*entry);
     return entry;
 }
 
@@ -46,7 +48,9 @@ void Keyspace::removeOwn(Entry& entry, Removal reason) {
 
 std::size_t Keyspace::expireDue(std::size_t limit) {
     std::size_t removed = 0;
-    while (expiryEnabled_ && removed < limit && !expiry_.empty() && expiry_.top().deadline <= now_) {
+    while (removed < limit) {
+        const auto deadline = nextDeadline();
+        if (!deadline || *deadline > now_) break;
         removeOwn(*expiry_.top().entry, Removal::Expired);
         ++removed;
     }
@@ -88,10 +92,12 @@ bool Keyspace::evictOne(EvictionPolicy policy, std::size_t samples) {
 }
 
 Keyspace::Entry* Keyspace::randomLiveEntry() {
-    for (;;) {
+    for (int attempts = 0;; ++attempts) {
         Entry* entry = dict_.randomEntry(rng_);
         if (entry == nullptr || !isExpired(*entry)) return entry;
-        removeOwn(*entry, Removal::Expired);
+        // A replica may hold nothing but expired keys that it must not delete.
+        if (mode_ != ExpiryMode::Remove && attempts == 100) return nullptr;
+        if (mode_ == ExpiryMode::Remove) removeOwn(*entry, Removal::Expired);
     }
 }
 

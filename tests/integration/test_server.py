@@ -4,10 +4,11 @@ import os
 import shutil
 import socket
 import subprocess
+import tempfile
 import time
 import unittest
 
-from harness import ReplyError, Server, encode, wait_until
+from harness import BINARY, ReplyError, Server, encode, wait_until
 
 
 class ServerTest(unittest.TestCase):
@@ -116,6 +117,107 @@ class ServerTest(unittest.TestCase):
         subscriber.close()
         self.assertTrue(wait_until(lambda: publisher.call("PUBLISH", "a", "hi") == 0))
 
+    def test_blocked_client_gets_the_next_element(self):
+        worker, producer = self.client(), self.client()
+        # The PING has to wait too: replies come in the order of the requests.
+        worker.sock.sendall(encode("BLPOP", "queue", 0) + encode("PING"))
+        self.assertTrue(wait_until(lambda: producer.info("blocked_clients") == "1"))
+        self.assertEqual(producer.call("RPUSH", "queue", "job"), 1)
+        self.assertEqual(worker.read(), [b"queue", b"job"])
+        self.assertEqual(worker.read(), "PONG")
+        self.assertEqual(producer.call("LLEN", "queue"), 0)
+
+    def test_blocked_client_that_leaves_takes_nothing_with_it(self):
+        worker, producer = self.client(), self.client()
+        worker.send("BLPOP", "queue", 0)
+        self.assertTrue(wait_until(lambda: producer.info("blocked_clients") == "1"))
+        worker.close()
+        self.assertTrue(wait_until(lambda: producer.info("blocked_clients") == "0"))
+        self.assertEqual(producer.call("RPUSH", "queue", "job"), 1)
+        self.assertEqual(producer.call("LLEN", "queue"), 1)
+
+    def test_blocking_timeout_is_exact(self):
+        c = self.client()
+        start = time.time()
+        self.assertIsNone(c.call("BLPOP", "nothing", "0.25"))
+        self.assertAlmostEqual(time.time() - start, 0.25, delta=0.1)
+
+    def test_queue_with_many_workers_loses_nothing(self):
+        producer = self.client()
+        workers = [self.client() for _ in range(20)]
+        for w in workers:
+            w.sock.sendall(encode("BRPOP", "low", "high", 0) * 100)
+        producer.pipeline([("LPUSH", ("low", "high")[i % 2], i) for i in range(2000)])
+        jobs = [int(w.read()[1]) for w in workers for _ in range(100)]
+        self.assertEqual(sorted(jobs), list(range(2000)))
+
+    def test_optimistic_locking_between_connections(self):
+        """Read, compute, write back. Only WATCH keeps the two from overwriting each other."""
+        clients = [self.client(), self.client()]
+        for c in clients:
+            c.call("WATCH", "n")
+        for c in clients:
+            value = int(c.call("GET", "n") or 0)
+            c.pipeline([("MULTI",), ("SET", "n", value + 1)])
+        self.assertEqual(clients[0].call("EXEC"), ["OK"])
+        self.assertIsNone(clients[1].call("EXEC"))
+
+    def test_resp3(self):
+        c = self.client(resp3=True)
+        c.call("ZADD", "z", "1.5", "a")
+        self.assertEqual(c.call("ZRANGE", "z", 0, -1, "WITHSCORES"), [[b"a", 1.5]])
+        self.assertEqual(c.call("CONFIG", "GET", "databases"), {b"databases": b"1"})
+        c.call("SUBSCRIBE", "news")
+        self.assertEqual(c.call("PUBLISH", "news", "hi"), 1)  # allowed while subscribed
+        self.assertEqual(c.read(), [b"message", b"news", b"hi"])
+
+    def test_managing_clients(self):
+        admin, victim, waiting = self.client(), self.client(), self.client()
+        victim.call("CLIENT", "SETNAME", "victim")
+        number = waiting.call("CLIENT", "ID")
+        waiting.send("BLPOP", "nothing", 0)
+        self.assertTrue(wait_until(lambda: admin.info("blocked_clients") == "1"))
+
+        lines = [dict(f.split("=", 1) for f in line.split()) for line in
+                 admin.call("CLIENT", "LIST").decode().splitlines()]
+        by_id = {int(line["id"]): line for line in lines}
+        self.assertEqual((by_id[number]["flags"], by_id[number]["cmd"]), ("b", "blpop"))
+        [named] = [line for line in lines if line["name"] == "victim"]
+
+        self.assertEqual(admin.call("CLIENT", "UNBLOCK", number), 1)
+        self.assertIsNone(waiting.read())
+        self.assertEqual(admin.call("CLIENT", "KILL", "ADDR", named["addr"]), 1)
+        with self.assertRaises(ConnectionError):
+            victim.read()
+
+    def test_monitor_shows_commands_but_no_passwords(self):
+        c, monitor = self.client(), self.client()
+        monitor.call("MONITOR")
+        with self.assertRaises(ReplyError):
+            c.call("AUTH", "typed-by-mistake")
+        c.call("SET", "k", 'a "quoted"\n\x00')
+        self.assertRegex(monitor.read(), r'^\d+\.\d{6} \[0 127\.0\.0\.1:\d+\] "SET" "k" "a \\"quoted\\"\\n\\x00"$')
+
+    def test_slow_commands_are_remembered(self):
+        c = self.client()
+        c.call("SLOWLOG", "RESET")
+        c.call("CONFIG", "SET", "slowlog-log-slower-than", 0, "slowlog-max-len", 2)
+        c.call("SET", "k", "x" * 1000)
+        [newest, *rest] = c.call("SLOWLOG", "GET")
+        self.assertEqual(newest[3], [b"SET", b"k", b"x" * 128 + b"... (872 more bytes)"])
+        self.assertLessEqual(len(rest), 1)
+
+    def test_info_sections_and_statistics(self):
+        c = self.client()
+        c.pipeline([("GET", "k")] * 10)
+        text = c.call("INFO", "commandstats").decode()
+        self.assertRegex(text, r"^# Commandstats\r\n(cmdstat_\w+:.*\r\n)*cmdstat_get:calls=10,usec=\d+,usec_per_call=")
+        self.assertNotIn("# Server", text)
+        self.assertEqual(c.info("keyspace_misses"), "10")
+        c.call("CONFIG", "RESETSTAT")
+        self.assertEqual(c.info("keyspace_misses"), "0")
+        self.assertEqual(int(c.info("connected_clients")), 1)
+
     def test_many_clients(self):
         clients = [self.client() for _ in range(500)]
         for c in clients:
@@ -154,6 +256,25 @@ class ServerTest(unittest.TestCase):
         for i in range(500):
             self.client().call("SET", f"scan:{i}", i) if i % 100 == 0 else None
         self.assertEqual(len(cli("--scan", "--pattern", "scan:*").split()), 5)
+
+
+class StartupTest(unittest.TestCase):
+    def test_config_file(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".conf") as file:
+            file.write('# comment\n\nmaxmemory   64mb\nrequirepass "two words"\n')
+            file.flush()
+            binary = os.path.abspath(BINARY)
+            with Server("--maxmemory", "32mb", command=[binary, file.name]) as server, server.client() as c:
+                with self.assertRaisesRegex(ReplyError, "^NOAUTH"):
+                    c.call("CONFIG", "GET", "maxmemory")
+                c.call("AUTH", "two words")
+                # Options on the command line win.
+                self.assertEqual(c.call("CONFIG", "GET", "maxmemory"), [b"maxmemory", b"33554432"])
+            file.write("maxmemmory 1\n")
+            file.flush()
+            failed = subprocess.run([binary, file.name], capture_output=True, text=True, timeout=20)
+            self.assertEqual(failed.returncode, 2)
+            self.assertIn("line 5: bad option: maxmemmory 1", failed.stderr)
 
 
 class MaxClientsTest(unittest.TestCase):

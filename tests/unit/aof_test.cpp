@@ -103,6 +103,59 @@ TEST(aof_recovers_from_truncation_at_every_byte) {
     }
 }
 
+// The same for a transaction: after a crash either all of it is there or nothing.
+TEST(aof_never_keeps_half_a_transaction) {
+    TempDir dir;
+    std::size_t start = 0;
+    {
+        Persistent p(dir.file());
+        p.run("MSET from 100 to 0");
+        CHECK(p.aof.flush());
+        start = p.aof.size();
+        for (const char* line :
+             {"MULTI", "DECRBY from 30", "SADD log x", "INCRBY to 30", "SPOP log", "EXEC"}) {
+            p.run(line);
+        }
+        CHECK(p.aof.close());
+    }
+    const std::string full = readFile(dir.file());
+    for (std::size_t cut = start; cut <= full.size(); ++cut) {
+        writeFile(dir.file(), full.substr(0, cut));
+        const bool complete = cut == full.size();
+        Persistent p(dir.file());
+        CHECK(p.loaded.ok);
+        CHECK_EQ(p.aof.size(), complete ? full.size() : start);
+        CHECK_EQ(p.run("MGET from to"),
+                 complete ? "*2\r\n$2\r\n70\r\n$2\r\n30\r\n" : "*2\r\n$3\r\n100\r\n$1\r\n0\r\n");
+        CHECK_EQ(p.run("EXISTS log"), ":0\r\n");
+    }
+}
+
+// Random choices and rounding must come out the same way after a restart.
+TEST(aof_logs_what_happened_rather_than_what_was_asked) {
+    TempDir dir;
+    std::string members;
+    {
+        Persistent p(dir.file());
+        for (int i = 0; i < 300; ++i) p.run("SADD set " + std::to_string(i));
+        p.run("SPOP set 100");
+        p.run("SPOP set");
+        p.run("SET f 0.1");
+        CHECK_EQ(p.run("INCRBYFLOAT f 0.2"), "$3\r\n0.3\r\n");
+        p.run("RPUSH queue a b");
+        p.run("BLMOVE queue done LEFT RIGHT 1");
+        p.run("BRPOP queue 1");
+        members = p.run("SUNION set");
+        CHECK(p.aof.close());
+    }
+    Persistent p(dir.file());
+    CHECK_EQ(p.run("SCARD set"), ":199\r\n");
+    CHECK_EQ(p.run("SUNION set").size(), members.size());
+    CHECK_EQ(p.run("GET f"), "$3\r\n0.3\r\n");
+    CHECK_EQ(p.run("LRANGE done 0 -1"), "*1\r\n$1\r\na\r\n");
+    CHECK_EQ(p.run("EXISTS queue"), ":0\r\n");
+}
+
 TEST(aof_refuses_damage_in_the_middle) {
     TempDir dir;
     {
@@ -158,6 +211,7 @@ TEST(aof_logs_evictions) {
         p.run("SET a 1");
         p.run("SET b 2");
         CHECK(p.engine.db().evictOne(mr::EvictionPolicy::AllKeysRandom, 5));
+        p.engine.housekeeping();
         CHECK(p.aof.close());
     }
     Persistent p(dir.file());

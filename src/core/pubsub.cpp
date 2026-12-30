@@ -6,15 +6,13 @@
 namespace mr {
 namespace {
 
-bool add(Dict<PubSub::Subscribers>& index, std::set<std::string, std::less<>>& own, Session& session,
-         std::string_view name) {
+bool add(Dict<PubSub::Subscribers>& index, StringSet& own, Session& session, std::string_view name) {
     if (!own.emplace(name).second) return false;
     index.findOrInsert(name).first->value.insert(&session);
     return true;
 }
 
-bool drop(Dict<PubSub::Subscribers>& index, std::set<std::string, std::less<>>& own, Session& session,
-          std::string_view name) {
+bool drop(Dict<PubSub::Subscribers>& index, StringSet& own, Session& session, std::string_view name) {
     const auto it = own.find(name);
     if (it == own.end()) return false;
     if (auto* entry = index.find(name)) {
@@ -45,23 +43,25 @@ std::size_t PubSub::publish(std::string_view channel, std::string_view message) 
     std::size_t delivered = 0;
     if (auto* entry = channels_.find(channel)) {
         for (Session* session : entry->value) {
-            reply::array(session->out, 3);
-            reply::bulk(session->out, "message");
-            reply::bulk(session->out, channel);
-            reply::bulk(session->out, message);
-            session->onPushed();
+            ReplyWriter out = session->message();
+            out.push(3);
+            out.bulk("message");
+            out.bulk(channel);
+            out.bulk(message);
+            session->onOutput();
             ++delivered;
         }
     }
     patterns_.forEach([&](const auto& entry) {
         if (!globMatch(entry.key, channel)) return;
         for (Session* session : entry.value) {
-            reply::array(session->out, 4);
-            reply::bulk(session->out, "pmessage");
-            reply::bulk(session->out, entry.key);
-            reply::bulk(session->out, channel);
-            reply::bulk(session->out, message);
-            session->onPushed();
+            ReplyWriter out = session->message();
+            out.push(4);
+            out.bulk("pmessage");
+            out.bulk(entry.key);
+            out.bulk(channel);
+            out.bulk(message);
+            session->onOutput();
             ++delivered;
         }
     });

@@ -79,8 +79,10 @@ Aof::LoadResult Aof::load(Engine& engine) {
     if (!existed && !syncDirectoryOf(path_)) return failed("cannot sync directory of");
 
     RespParser parser(/*allowInline=*/false);
+    LogReader log(engine);
     std::uint64_t bytesRead = 0;
-    engine.db().setExpiryEnabled(false);
+    std::uint64_t completeBytes = 0;  // up to the last command outside a transaction
+    engine.db().setExpiryMode(ExpiryMode::Ignore);
     for (;;) {
         constexpr std::size_t kChunk = 1024 * 1024;
         char* space = parser.input().prepare(kChunk);
@@ -91,8 +93,11 @@ Aof::LoadResult Aof::load(Engine& engine) {
         bytesRead += static_cast<std::uint64_t>(n);
 
         RespParser::Status status;
-        while ((status = parser.next()) == RespParser::Status::Ready) {
-            const std::string error = engine.replay(parser.args());
+        for (;;) {
+            status = parser.next();
+            if (!log.insideTransaction()) completeBytes = parser.consumedBytes();
+            if (status != RespParser::Status::Ready) break;
+            const std::string error = log.apply(parser.args());
             if (!error.empty()) {
                 result.error =
                     path_ + ": command " + std::to_string(result.commands + 1) + " failed: " + error;
@@ -107,9 +112,9 @@ Aof::LoadResult Aof::load(Engine& engine) {
         }
         if (n == 0) break;
     }
-    engine.db().setExpiryEnabled(true);
+    engine.db().setExpiryMode(ExpiryMode::Remove);
 
-    size_ = baseSize_ = parser.consumedBytes();
+    size_ = baseSize_ = completeBytes;
     result.truncatedBytes = bytesRead - size_;
     if (result.truncatedBytes > 0 && ::ftruncate(file_.get(), static_cast<off_t>(size_)) != 0) {
         return failed("cannot truncate");
@@ -119,9 +124,9 @@ Aof::LoadResult Aof::load(Engine& engine) {
     return result;
 }
 
-void Aof::append(Args args) {
-    encodeCommand(buffer_, args);
-    if (rewriting()) encodeCommand(rewriteDiff_, args);
+void Aof::append(std::string_view encodedCommands) {
+    buffer_.append(encodedCommands);
+    if (rewriting()) rewriteDiff_.append(encodedCommands);
 }
 
 bool Aof::flush() {

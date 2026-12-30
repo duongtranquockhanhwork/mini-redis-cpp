@@ -1,9 +1,12 @@
 #include "util/strings.hpp"
 
 #include <array>
+#include <cctype>
+#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 namespace mr {
 namespace {
@@ -87,6 +90,30 @@ std::string formatDouble(double value) {
     return {out.data(), error == std::errc{} ? end : out.data()};
 }
 
+std::optional<long double> parseLongDouble(std::string_view text) {
+    // strtold skips leading spaces and stops at a NUL byte; neither is a number.
+    if (text.empty() || text.size() > 5000 || std::isspace(static_cast<unsigned char>(text.front()))) {
+        return std::nullopt;
+    }
+    const std::string copy(text);
+    char* end = nullptr;
+    errno = 0;
+    const long double value = std::strtold(copy.c_str(), &end);
+    if (end != copy.c_str() + copy.size() || errno == ERANGE || std::isnan(value)) return std::nullopt;
+    return value;
+}
+
+std::string formatLongDouble(long double value) {
+    std::array<char, 5120> out{};
+    const int length = std::snprintf(out.data(), out.size(), "%.17Lf", value);
+    std::string_view text(out.data(), static_cast<std::size_t>(length));
+    if (text.find('.') != std::string_view::npos) {
+        while (text.ends_with('0')) text.remove_suffix(1);
+        if (text.ends_with('.')) text.remove_suffix(1);
+    }
+    return std::string(text == "-0" ? "0" : text);
+}
+
 std::optional<std::uint64_t> parseMemory(std::string_view text) {
     std::uint64_t value = 0;
     const char* last = text.data() + text.size();
@@ -117,6 +144,30 @@ std::string formatMemory(std::uint64_t bytes) {
     std::array<char, 32> out{};
     std::snprintf(out.data(), out.size(), unit == 0 ? "%.0f%s" : "%.2f%s", value, kUnits[unit]);
     return out.data();
+}
+
+std::string quoted(std::string_view text) {
+    std::string out = "\"";
+    for (const char c : text) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\a': out += "\\a"; break;
+            case '\b': out += "\\b"; break;
+            default:
+                if (c >= ' ' && c <= '~') {
+                    out += c;
+                } else {
+                    constexpr const char* kHex = "0123456789abcdef";
+                    const auto byte = static_cast<unsigned char>(c);
+                    out.append("\\x").append(1, kHex[byte >> 4]).append(1, kHex[byte & 15]);
+                }
+        }
+    }
+    return out += '"';
 }
 
 bool equalsIgnoreCase(std::string_view a, std::string_view b) {

@@ -9,7 +9,7 @@
 
 TEST(commands_reject_bad_input_without_side_effects) {
     Harness h;
-    CHECK_EQ(h.run("NOPE"), "-ERR unknown command 'NOPE'\r\n");
+    CHECK_EQ(h.run("NOPE"), "-ERR unknown command 'NOPE', with args beginning with: \r\n");
     CHECK_EQ(h.run("GET"), "-ERR wrong number of arguments for 'get' command\r\n");
     h.run("SET s text");
     CHECK(h.run("LPUSH s x").starts_with("-WRONGTYPE"));
@@ -115,15 +115,12 @@ TEST(volatile_policies_never_touch_keys_without_ttl) {
 TEST(pubsub_delivers_to_channels_and_patterns) {
     Harness h;
     mr::Session other;
-    const std::string_view psub[] = {"PSUBSCRIBE", "news.*"};
-    h.engine.execute(other, psub);
-    other.out.clear();
+    h.open(other);
+    h.run(other, "PSUBSCRIBE news.*");
     CHECK_EQ(h.run("PUBLISH news.tech hi"), ":1\r\n");
     CHECK_EQ(other.out.view(), "*4\r\n$8\r\npmessage\r\n$6\r\nnews.*\r\n$9\r\nnews.tech\r\n$2\r\nhi\r\n");
     other.out.clear();
-    const std::string_view get[] = {"GET", "k"};
-    h.engine.execute(other, get);
-    CHECK(other.out.view().starts_with("-ERR Can't execute 'get'"));
+    CHECK(h.run(other, "GET k").starts_with("-ERR Can't execute 'get'"));
     h.engine.pubsub().removeSession(other);
     CHECK_EQ(h.run("PUBLISH news.tech hi"), ":0\r\n");
 }

@@ -3,13 +3,6 @@
 #include <new>
 
 namespace mr {
-namespace {
-
-bool before(const SkipList::Node& node, double score, std::string_view member) {
-    return node.score < score || (node.score == score && node.member < member);
-}
-
-}  // namespace
 
 // The links live directly after the node in one allocation: most nodes have a
 // single level, and following a link then costs one cache miss instead of two.
@@ -48,8 +41,10 @@ void SkipList::insert(double score, std::string_view member) {
     Node* node = head_;
     std::size_t position = 0;
     for (int level = levels_ - 1; level >= 0; --level) {
-        for (Node* next; (next = node->link(level).next) && before(*next, score, member); node = next) {
+        for (Node* next;
+             (next = node->link(level).next) && before(next->score, next->member, score, member);) {
             position += node->link(level).span;
+            node = next;
         }
         path[level] = node;
         index[level] = position;
@@ -80,7 +75,10 @@ bool SkipList::erase(double score, std::string_view member) {
     Node* path[kMaxLevels];
     Node* node = head_;
     for (int level = levels_ - 1; level >= 0; --level) {
-        for (Node* next; (next = node->link(level).next) && before(*next, score, member);) node = next;
+        for (Node* next;
+             (next = node->link(level).next) && before(next->score, next->member, score, member);) {
+            node = next;
+        }
         path[level] = node;
     }
     Node* target = path[0]->next();
@@ -99,30 +97,6 @@ bool SkipList::erase(double score, std::string_view member) {
     destroyNode(target);
     --size_;
     return true;
-}
-
-template <class Pred>
-std::size_t SkipList::countWhile(Pred goesBefore) const {
-    Node* node = head_;
-    std::size_t count = 0;
-    for (int level = levels_ - 1; level >= 0; --level) {
-        for (Node* next; (next = node->link(level).next) && goesBefore(*next); node = next) {
-            count += node->link(level).span;
-        }
-    }
-    return count;
-}
-
-std::size_t SkipList::rank(double score, std::string_view member) const {
-    return countWhile([&](const Node& node) { return before(node, score, member); });
-}
-
-std::size_t SkipList::countBelow(const ScoreRange& range) const {
-    return countWhile([&](const Node& node) { return !range.aboveMin(node.score); });
-}
-
-std::size_t SkipList::countUpTo(const ScoreRange& range) const {
-    return countWhile([&](const Node& node) { return range.belowMax(node.score); });
 }
 
 SkipList::Node* SkipList::at(std::size_t index) const {

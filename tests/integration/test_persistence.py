@@ -7,7 +7,7 @@ import subprocess
 import time
 import unittest
 
-from harness import ReplyError, Server, free_port, wait_until
+from harness import ReplyError, Server, encode, free_port, wait_until
 
 
 class PersistenceTest(unittest.TestCase):
@@ -36,6 +36,26 @@ class PersistenceTest(unittest.TestCase):
                 self.assertIn(recovered, (acknowledged, acknowledged + 1), f"round {round_number}")
                 acknowledged = recovered
             self.assertGreater(acknowledged, 50)
+
+    def test_kill_never_splits_a_transaction(self):
+        """Money moves between two accounts. Whatever happens, none may appear or vanish."""
+        with Server("--appendonly", "yes") as server:
+            with server.client() as c:
+                c.call("MSET", "a", 1000, "b", 1000)
+            for _ in range(8):
+                client = server.client()
+                transfer = [("MULTI",), ("DECRBY", "a", 7), ("LPUSH", "log", "a to b"), ("INCRBY", "b", 7), ("EXEC",)]
+                stop_at = time.time() + random.uniform(0.02, 0.1)
+                while time.time() < stop_at:
+                    client.pipeline(transfer * 20)
+                client.sock.sendall(b"".join(encode(*command) for command in transfer * 200))
+                server.kill()
+                client.close()
+                server.start()
+                with server.client() as c:
+                    a, b = map(int, c.call("MGET", "a", "b"))
+                    self.assertEqual(a + b, 2000)
+                    self.assertEqual(c.call("LLEN", "log") * 7, b - 1000)
 
     def test_kill_with_fsync_always(self):
         self.check_acknowledged_writes_survive_kill("always", rewrite=False)

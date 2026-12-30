@@ -24,11 +24,21 @@ def encode(*args):
     return b"".join(out)
 
 
+class Set(list):
+    """A RESP3 set. The order of its members means nothing."""
+
+
+class Push(list):
+    """A RESP3 message that is not the reply to a command."""
+
+
 class Client:
-    def __init__(self, port, timeout=20):
+    def __init__(self, port, timeout=20, resp3=False):
         self.sock = socket.create_connection(("127.0.0.1", port), timeout=timeout)
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.file = self.sock.makefile("rb")
+        if resp3:
+            self.call("HELLO", 3)
 
     def __enter__(self):
         return self
@@ -55,6 +65,18 @@ class Client:
             return ReplyError(rest.decode())
         if kind == b":":
             return int(rest)
+        if kind == b"_":
+            return None
+        if kind == b",":
+            return float(rest)
+        if kind == b"%":
+            return dict([(self.read(), self.read()) for _ in range(int(rest))])
+        if kind == b"~":
+            return Set(self.read() for _ in range(int(rest)))
+        if kind == b">":
+            return Push(self.read() for _ in range(int(rest)))
+        if kind == b"=":
+            return self.file.read(int(rest) + 2)[4:-2]
         if kind == b"$":
             size = int(rest)
             if size < 0:
@@ -111,6 +133,8 @@ class Server:
     def __exit__(self, *_):
         if self.process.poll() is None:
             self.process.kill()
+        elif self.process.returncode not in (0, -signal.SIGKILL):
+            print(f"server exited with {self.process.returncode}:\n{self.log()[-5000:]}")
         self.process.wait()
         shutil.rmtree(self.dir, ignore_errors=True)
 
@@ -144,6 +168,8 @@ class Server:
                 with self.client() as c:
                     c.call("PING")
                 return
+            except ReplyError:
+                return  # it wants a password
             except OSError:
                 time.sleep(0.02)
         raise RuntimeError("server did not start:\n" + self.log())

@@ -33,12 +33,13 @@ public:
         std::uint64_t truncatedBytes = 0;
         std::string error;
     };
-    // Replays the file and opens it for appending. A command cut off at the end
-    // of the file (crash in the middle of a write) is dropped. Damage anywhere
-    // else is an error: guessing could silently lose good data behind it.
+    // Replays the file and opens it for appending. A command or a transaction
+    // cut off at the end of the file (crash in the middle of a write) is
+    // dropped. Damage anywhere else is an error: guessing could silently lose
+    // good data behind it.
     LoadResult load(Engine& engine);
 
-    void append(Args args);
+    void append(std::string_view encodedCommands);
     // Writes the buffer and syncs as configured. Returns false if durability
     // was promised (appendfsync always) but cannot be delivered; the server
     // must then stop instead of acknowledging.

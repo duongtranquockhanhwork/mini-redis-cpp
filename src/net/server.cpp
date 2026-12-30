@@ -37,17 +37,38 @@ std::size_t limitClients(std::size_t wanted) {
     return std::min<std::size_t>(wanted, limit.rlim_cur - kReserved);
 }
 
+std::string describe(const sockaddr_in& address) {
+    char ip[INET_ADDRSTRLEN] = "";
+    ::inet_ntop(AF_INET, &address.sin_addr, ip, sizeof ip);
+    return std::string(ip) + ":" + std::to_string(ntohs(address.sin_port));
+}
+
+void configureSocket(int fd) {
+    const auto set = [fd](int level, int option, int value) {
+        ::setsockopt(fd, level, option, &value, sizeof value);
+    };
+    set(IPPROTO_TCP, TCP_NODELAY, 1);
+    // Notices within ten minutes when the other machine has disappeared.
+    set(SOL_SOCKET, SO_KEEPALIVE, 1);
+    set(IPPROTO_TCP, TCP_KEEPIDLE, 300);
+    set(IPPROTO_TCP, TCP_KEEPINTVL, 100);
+    set(IPPROTO_TCP, TCP_KEEPCNT, 3);
+}
+
 }  // namespace
 
-void Client::onPushed() {
+void Client::onOutput() {
     if (dead) return;
-    if (out.size() > Server::kMaxPushedOutput) {
+    const bool listening = monitoring || subscriptionCount() > 0;
+    if (listening && out.size() > Server::kMaxPushedOutput) {
         logLine("client " + std::to_string(id) + " reads too slowly, disconnecting");
         server.kill(*this);
         return;
     }
     server.enqueue(*this);
 }
+
+void Client::disconnect() { server.kill(*this); }
 
 std::string Server::listen() {
     Config& config = engine_.config();
@@ -111,6 +132,7 @@ int Server::run() {
             logLine(systemError("epoll_wait"));
             return 1;
         }
+        engine_.syncClock();
         for (int i = 0; i < count; ++i) {
             const epoll_event& event = events_[static_cast<std::size_t>(i)];
             const int fd = event.data.fd;
@@ -124,7 +146,7 @@ int Server::run() {
                 // cannot have been reused by another client in the meantime.
                 Client& client = *clients_[static_cast<std::size_t>(fd)];
                 if (client.dead) continue;
-                if (event.events & (EPOLLERR | EPOLLHUP)) {
+                if (event.events & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) {
                     kill(client);
                     continue;
                 }
@@ -153,52 +175,40 @@ int Server::run() {
 // TTLs the process uses no CPU at all.
 int Server::waitTimeout() const {
     if (!ready_.empty()) return 0;
-    std::int64_t timeout = -1;
-    const auto within = [&](std::int64_t millis) {
-        timeout = timeout < 0 ? millis : std::min(timeout, millis);
-    };
-    Engine& engine = engine_;
-    if (const auto deadline = engine.db().nextDeadline()) {
-        within(std::clamp<std::int64_t>(*deadline - unixMillis(), 0, 60'000));
+    std::int64_t timeout = std::min<std::int64_t>(engine_.idleMillis().value_or(-1), 60'000);
+    if (engine_.aof() && engine_.aof()->needsTick()) {
+        timeout = timeout < 0 ? 100 : std::min<std::int64_t>(timeout, 100);
     }
-    if (engine.db().rehashing()) within(1);
-    if (evicting_) within(0);
-    if (engine.aof() && engine.aof()->needsTick()) within(100);
     return static_cast<int>(timeout);
 }
 
 void Server::housekeeping() {
-    // Both are bounded, so a million keys expiring together are spread over
-    // many rounds with client commands served in between.
-    constexpr std::size_t kExpirePerRound = 200;
-    constexpr std::size_t kRehashPerRound = 100;
-    engine_.refreshClock();
-    engine_.db().expireDue(kExpirePerRound);
-    engine_.db().rehashStep(kRehashPerRound);
-    evicting_ = engine_.overMemoryLimit() && engine_.makeRoom();
+    engine_.housekeeping();
     if (engine_.aof()) engine_.aof()->tick(engine_.db());
 }
 
 void Server::acceptClients() {
     for (;;) {
-        UniqueFd socket(::accept4(listener_.get(), nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC));
+        sockaddr_in address{};
+        socklen_t length = sizeof address;
+        UniqueFd socket(::accept4(listener_.get(), reinterpret_cast<sockaddr*>(&address), &length,
+                                  SOCK_NONBLOCK | SOCK_CLOEXEC));
         if (!socket) {
             if (errno != EAGAIN && errno != EINTR && errno != ECONNABORTED) logLine(systemError("accept"));
             return;
         }
-        Stats& stats = engine_.stats();
-        ++stats.totalConnections;
-        if (stats.connectedClients >= engine_.config().maxClients) {
+        ++engine_.stats().totalConnections;
+        if (engine_.sessions().size() >= engine_.config().maxClients) {
             constexpr std::string_view kFull = "-ERR max number of clients reached\r\n";
             [[maybe_unused]] const ssize_t n = ::send(socket.get(), kFull.data(), kFull.size(), MSG_NOSIGNAL);
             continue;
         }
-        const int on = 1;
-        ::setsockopt(socket.get(), IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+        configureSocket(socket.get());
 
         const int fd = socket.get();
         auto client = std::make_unique<Client>(*this, std::move(socket));
         client->id = nextId_++;
+        client->address = describe(address);
         client->interest = EPOLLIN;
         epoll_event event{};
         event.events = EPOLLIN;
@@ -207,7 +217,7 @@ void Server::acceptClients() {
         const auto slot = static_cast<std::size_t>(fd);
         if (clients_.size() <= slot) clients_.resize(slot + 1);
         clients_[slot] = std::move(client);
-        ++stats.connectedClients;
+        engine_.open(*clients_[slot]);
     }
 }
 
@@ -230,20 +240,23 @@ void Server::readFrom(Client& client) {
         return;
     }
     input.commit(static_cast<std::size_t>(n));
+    engine_.stats().bytesReceived += static_cast<std::uint64_t>(n);
     executeInput(client);
 }
 
 void Server::executeInput(Client& client) {
     client.paused = false;
+    engine_.refreshClock();
     while (!client.closeAfterReply && !client.dead) {
-        if (client.out.size() > kPauseOutput) {
+        if (client.blocked || client.out.size() > kPauseOutput) {
             client.paused = true;
             break;
         }
+        client.parser.allowLarge(client.authenticated);
         const RespParser::Status status = client.parser.next();
         if (status == RespParser::Status::NeedMore) break;
         if (status == RespParser::Status::Error) {
-            reply::error(client.out, "ERR " + client.parser.error());
+            client.reply().error("ERR " + client.parser.error());
             client.closeAfterReply = true;
             break;
         }
@@ -276,10 +289,11 @@ void Server::sendTo(Client& client) {
         if (n < 0 && errno == EAGAIN) break;
         if (n < 0) return kill(client);
         client.out.consume(static_cast<std::size_t>(n));
+        engine_.stats().bytesSent += static_cast<std::uint64_t>(n);
     }
     if (client.out.empty()) {
         if (client.closeAfterReply) return kill(client);
-        if (client.paused) executeInput(client);
+        if (client.paused && !client.blocked) executeInput(client);
     }
     updateInterest(client);
 }
@@ -288,6 +302,8 @@ void Server::updateInterest(Client& client) {
     std::uint32_t wanted = 0;
     if (!client.paused && !client.closeAfterReply) wanted |= EPOLLIN;
     if (!client.out.empty()) wanted |= EPOLLOUT;
+    // Nothing is read from a blocked client, so ask to be told if it leaves.
+    if (client.blocked) wanted |= EPOLLRDHUP;
     if (wanted == client.interest) return;
     epoll_event event{};
     event.events = wanted;
@@ -301,6 +317,7 @@ void Server::updateInterest(Client& client) {
 void Server::kill(Client& client) {
     if (client.dead) return;
     client.dead = true;
+    engine_.stopWaiting(client);
     dead_.push_back(client.fd.get());
 }
 
@@ -308,9 +325,8 @@ void Server::freeDeadClients() {
     for (const int fd : dead_) {
         std::unique_ptr<Client>& slot = clients_[static_cast<std::size_t>(fd)];
         if (slot->queued) std::erase(ready_, slot.get());
-        engine_.pubsub().removeSession(*slot);
+        engine_.close(*slot);
         slot.reset();  // closes the socket, which also removes it from epoll
-        --engine_.stats().connectedClients;
     }
     dead_.clear();
 }

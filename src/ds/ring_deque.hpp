@@ -13,6 +13,7 @@ class RingDeque {
 public:
     std::size_t size() const { return size_; }
     bool empty() const { return size_ == 0; }
+    std::size_t capacity() const { return slots_.size(); }
 
     T& operator[](std::size_t i) { return slots_[(head_ + i) & (slots_.size() - 1)]; }
     const T& operator[](std::size_t i) const { return slots_[(head_ + i) & (slots_.size() - 1)]; }
@@ -43,6 +44,17 @@ public:
         --size_;
         shrinkIfSparse();
         return out;
+    }
+
+    // Moves whichever side of the position is shorter.
+    void insertAt(std::size_t index, T value) {
+        if (index < size_ / 2) {
+            pushFront(std::move(value));
+            for (std::size_t i = 0; i < index; ++i) std::swap((*this)[i], (*this)[i + 1]);
+        } else {
+            pushBack(std::move(value));
+            for (std::size_t i = size_ - 1; i > index; --i) std::swap((*this)[i], (*this)[i - 1]);
+        }
     }
 
     // Keeps [from, from + count) and drops the rest.

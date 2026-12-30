@@ -48,23 +48,23 @@ void encodeObject(Buffer& out, std::string_view key, const Object& object) {
         }
     } else if (const auto* hash = object.get<Hash>()) {
         Batch batch(out, "HSET", key);
-        hash->forEach([&](const Hash::Entry& entry) {
-            batch.add(entry.key);
-            batch.add(entry.value);
+        hash->forEach([&](std::string_view field, std::string_view value) {
+            batch.add(field);
+            batch.add(value);
             batch.endElement();
         });
     } else if (const auto* set = object.get<Set>()) {
         Batch batch(out, "SADD", key);
-        set->forEach([&](const Set::Entry& entry) {
-            batch.add(entry.key);
+        set->forEach([&](std::string_view member) {
+            batch.add(member);
             batch.endElement();
         });
     } else if (const auto* zset = object.get<ZSet>()) {
-        for (auto* node = zset->order().at(0); node; node = node->next()) {
-            const std::string score = formatDouble(node->score);
-            const std::string_view zadd[] = {"ZADD", key, score, node->member};
+        zset->forEach([&](std::string_view member, double score) {
+            const std::string number = formatDouble(score);
+            const std::string_view zadd[] = {"ZADD", key, number, member};
             encodeCommand(out, zadd);
-        }
+        });
     }
 }
 

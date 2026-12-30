@@ -5,8 +5,9 @@ add_executable(unit-tests
   unit/expiry_heap_test.cpp
   unit/resp_test.cpp
   unit/ring_deque_test.cpp
-  unit/skip_list_test.cpp
+  unit/collections_test.cpp
   unit/strings_test.cpp
+  unit/transaction_test.cpp
   unit/aof_test.cpp)
 target_link_libraries(unit-tests PRIVATE core)
 add_test(NAME unit COMMAND unit-tests)

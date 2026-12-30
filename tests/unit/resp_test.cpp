@@ -73,6 +73,36 @@ TEST(resp_survives_random_garbage) {
 
 TEST(resp_error_replies_stay_on_one_line) {
     mr::Buffer out;
-    mr::reply::error(out, "ERR unknown 'a\r\n+OK'");
+    mr::ReplyWriter(out, false).error("ERR unknown 'a\r\n+OK'");
     CHECK_EQ(out.view(), "-ERR unknown 'a  +OK'\r\n");
+}
+
+TEST(resp_replies_use_the_types_of_the_chosen_version) {
+    const auto write = [](bool resp3) {
+        mr::Buffer out;
+        mr::ReplyWriter reply(out, resp3);
+        reply.map(1);
+        reply.bulk("score");
+        reply.number(1.5);
+        reply.set(1);
+        reply.null();
+        reply.push(0);
+        reply.text("hi");
+        reply.nullArray();
+        return std::string(out.view());
+    };
+    CHECK_EQ(write(false), "*2\r\n$5\r\nscore\r\n$3\r\n1.5\r\n*1\r\n$-1\r\n*0\r\n$2\r\nhi\r\n*-1\r\n");
+    CHECK_EQ(write(true), "%1\r\n$5\r\nscore\r\n,1.5\r\n~1\r\n_\r\n>0\r\n=6\r\ntxt:hi\r\n_\r\n");
+}
+
+TEST(resp_limits_clients_that_have_not_logged_in) {
+    const auto parse = [](std::string_view input) {
+        RespParser parser;
+        parser.allowLarge(false);
+        parser.input().append(input);
+        return drain(parser);
+    };
+    CHECK_EQ(parse("*2\r\n$4\r\nAUTH\r\n$1\r\nx\r\n"), "[AUTH][x];");
+    CHECK_EQ(parse("*11\r\n"), "!Protocol error: unauthenticated multibulk length");
+    CHECK_EQ(parse("*2\r\n$4\r\nAUTH\r\n$20000\r\n"), "!Protocol error: unauthenticated bulk length");
 }

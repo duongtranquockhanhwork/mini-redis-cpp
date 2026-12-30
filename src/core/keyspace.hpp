@@ -12,6 +12,13 @@ namespace mr {
 
 enum class EvictionPolicy { NoEviction, AllKeysLru, AllKeysRandom, VolatileLru, VolatileTtl };
 
+// What happens to a key once its deadline has passed.
+enum class ExpiryMode {
+    Remove,  // it is deleted and reported through onRemoved
+    Hide,    // on a replica: it looks deleted, but stays until the primary says so
+    Ignore,  // while applying a log, which has a DEL for every key that expired
+};
+
 // The database: keys, values, deadlines and the choice of what to evict.
 // It knows nothing about the network or the AOF; it reports keys it removes on
 // its own initiative through onRemoved.
@@ -27,13 +34,14 @@ public:
     void setNow(std::int64_t unixMillis) { now_ = unixMillis; }
     std::int64_t now() const { return now_; }
 
-    // While the AOF is replayed, deadlines are recorded but not acted on: the
-    // log already contains a DEL for every key that expired back then.
-    void setExpiryEnabled(bool enabled) { expiryEnabled_ = enabled; }
+    ExpiryMode expiryMode() const { return mode_; }
+    void setExpiryMode(ExpiryMode mode) { mode_ = mode; }
 
     // Finds a live key and marks it as used. A key past its deadline is
-    // removed on the spot and reported as missing.
+    // reported as missing.
     Entry* find(std::string_view key);
+    // The same without marking it: looking at a key is not using it.
+    Entry* peek(std::string_view key);
     // The entry for key, created as an empty string if missing.
     std::pair<Entry*, bool> findOrInsert(std::string_view key);
     bool erase(std::string_view key);
@@ -45,8 +53,9 @@ public:
     void setDeadline(Entry& entry, std::int64_t deadline) { expiry_.set(entry, deadline); }
     bool clearDeadline(Entry& entry) { return expiry_.remove(entry); }
     std::optional<std::int64_t> deadline(const Entry& entry) const { return expiry_.deadline(entry); }
+    // When expireDue has work to do next.
     std::optional<std::int64_t> nextDeadline() const {
-        if (expiry_.empty()) return std::nullopt;
+        if (expiry_.empty() || mode_ != ExpiryMode::Remove) return std::nullopt;
         return expiry_.top().deadline;
     }
 
@@ -58,6 +67,7 @@ public:
     void rehashStep(std::size_t buckets) { dict_.rehashStep(buckets); }
     bool rehashing() const { return dict_.rehashing(); }
     Entry* randomLiveEntry();
+    Random& random() { return rng_; }
 
     template <class F>
     void forEachLive(F&& f) const {
@@ -81,7 +91,7 @@ private:
     ExpiryHeap expiry_;
     Random rng_;
     std::int64_t now_ = 0;
-    bool expiryEnabled_ = true;
+    ExpiryMode mode_ = ExpiryMode::Remove;
 };
 
 }  // namespace mr

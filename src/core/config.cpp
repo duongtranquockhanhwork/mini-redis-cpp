@@ -1,12 +1,15 @@
 #include "core/config.hpp"
 
 #include <array>
+#include <fstream>
 #include <utility>
 
 #include "util/strings.hpp"
 
 namespace mr {
 namespace {
+
+using Text = std::string_view;
 
 constexpr std::array<std::pair<const char*, EvictionPolicy>, 5> kPolicies{{
     {"noeviction", EvictionPolicy::NoEviction},
@@ -31,7 +34,7 @@ std::string nameOf(const Names& names, T value) {
 }
 
 template <class Names, class T>
-bool assignByName(const Names& names, std::string_view text, T& out) {
+bool assignByName(const Names& names, Text text, T& out) {
     for (const auto& [name, candidate] : names) {
         if (equalsIgnoreCase(name, text)) {
             out = candidate;
@@ -42,65 +45,107 @@ bool assignByName(const Names& names, std::string_view text, T& out) {
 }
 
 template <class T>
-bool assignNumber(std::string_view text, std::int64_t min, std::int64_t max, T& out) {
+bool assignNumber(Text text, std::int64_t min, std::int64_t max, T& out) {
     const auto value = parseInt(text);
     if (!value || *value < min || *value > max) return false;
     out = static_cast<T>(*value);
     return true;
 }
 
-bool assignMemory(std::string_view text, std::uint64_t& out) {
+bool assignMemory(Text text, std::uint64_t& out) {
     const auto value = parseMemory(text);
     if (value) out = *value;
     return value.has_value();
 }
 
+bool assignText(Text text, std::string& out) {
+    out = text;
+    return true;
+}
+
+struct Option {
+    const char* name;
+    bool atRuntime;  // may be changed with CONFIG SET
+    std::string (*get)(const Config&);
+    bool (*set)(Config&, Text);
+};
+
+constexpr Option kOptions[] = {
+    {"bind", false, [](const Config& c) { return c.bind; },
+     [](Config& c, Text v) { return assignText(v, c.bind); }},
+    {"port", false, [](const Config& c) { return std::to_string(c.port); },
+     [](Config& c, Text v) { return assignNumber(v, 1, 65535, c.port); }},
+    {"maxclients", false, [](const Config& c) { return std::to_string(c.maxClients); },
+     [](Config& c, Text v) { return assignNumber(v, 1, 1'000'000, c.maxClients); }},
+    {"requirepass", true, [](const Config& c) { return c.password; },
+     [](Config& c, Text v) { return assignText(v, c.password); }},
+    {"maxmemory", true, [](const Config& c) { return std::to_string(c.maxMemory); },
+     [](Config& c, Text v) { return assignMemory(v, c.maxMemory); }},
+    {"maxmemory-policy", true, [](const Config& c) { return nameOf(kPolicies, c.evictionPolicy); },
+     [](Config& c, Text v) { return assignByName(kPolicies, v, c.evictionPolicy); }},
+    {"maxmemory-samples", true, [](const Config& c) { return std::to_string(c.evictionSamples); },
+     [](Config& c, Text v) { return assignNumber(v, 1, 64, c.evictionSamples); }},
+    {"appendonly", false, [](const Config& c) { return std::string(c.appendOnly ? "yes" : "no"); },
+     [](Config& c, Text v) {
+         c.appendOnly = equalsIgnoreCase(v, "yes");
+         return c.appendOnly || equalsIgnoreCase(v, "no");
+     }},
+    {"appendfilename", false, [](const Config& c) { return c.appendFile; },
+     [](Config& c, Text v) { return assignText(v, c.appendFile); }},
+    {"appendfsync", true, [](const Config& c) { return nameOf(kFsync, c.fsync); },
+     [](Config& c, Text v) { return assignByName(kFsync, v, c.fsync); }},
+    {"auto-aof-rewrite-percentage", true, [](const Config& c) { return std::to_string(c.rewritePercentage); },
+     [](Config& c, Text v) { return assignNumber(v, 0, 1'000'000, c.rewritePercentage); }},
+    {"auto-aof-rewrite-min-size", true, [](const Config& c) { return std::to_string(c.rewriteMinSize); },
+     [](Config& c, Text v) { return assignMemory(v, c.rewriteMinSize); }},
+    {"slowlog-log-slower-than", true, [](const Config& c) { return std::to_string(c.slowLogMicros); },
+     [](Config& c, Text v) { return assignNumber(v, -1, INT64_MAX, c.slowLogMicros); }},
+    {"slowlog-max-len", true, [](const Config& c) { return std::to_string(c.slowLogLength); },
+     [](Config& c, Text v) { return assignNumber(v, 0, 1'000'000, c.slowLogLength); }},
+};
+
 }  // namespace
 
 std::vector<Config::Setting> Config::list() const {
-    return {
-        {"bind", bind},
-        {"port", std::to_string(port)},
-        {"maxclients", std::to_string(maxClients)},
-        {"maxmemory", std::to_string(maxMemory)},
-        {"maxmemory-policy", nameOf(kPolicies, evictionPolicy)},
-        {"maxmemory-samples", std::to_string(evictionSamples)},
-        {"appendonly", appendOnly ? "yes" : "no"},
-        {"appendfilename", appendFile},
-        {"appendfsync", nameOf(kFsync, fsync)},
-        {"auto-aof-rewrite-percentage", std::to_string(rewritePercentage)},
-        {"auto-aof-rewrite-min-size", std::to_string(rewriteMinSize)},
-        {"save", ""},  // no RDB snapshots; redis-benchmark asks for this
-    };
+    std::vector<Setting> all;
+    for (const Option& option : kOptions) all.push_back({option.name, option.get(*this)});
+    // Not options, but client tools ask for them.
+    all.push_back({"databases", "1"});
+    all.push_back({"save", ""});
+    return all;
 }
 
-Config::SetResult Config::set(std::string_view rawName, std::string_view value, bool atRuntime) {
-    const std::string name = toLower(rawName);
-    const auto result = [](bool ok) { return ok ? SetResult::Ok : SetResult::InvalidValue; };
-
-    if (name == "maxmemory") return result(assignMemory(value, maxMemory));
-    if (name == "maxmemory-policy") return result(assignByName(kPolicies, value, evictionPolicy));
-    if (name == "maxmemory-samples") return result(assignNumber(value, 1, 64, evictionSamples));
-    if (name == "appendfsync") return result(assignByName(kFsync, value, fsync));
-    if (name == "auto-aof-rewrite-percentage") {
-        return result(assignNumber(value, 0, 1'000'000, rewritePercentage));
+Config::SetResult Config::set(std::string_view name, std::string_view value, bool atRuntime) {
+    for (const Option& option : kOptions) {
+        if (!equalsIgnoreCase(option.name, name)) continue;
+        if (atRuntime && !option.atRuntime) return SetResult::NotAtRuntime;
+        return option.set(*this, value) ? SetResult::Ok : SetResult::InvalidValue;
     }
-    if (name == "auto-aof-rewrite-min-size") return result(assignMemory(value, rewriteMinSize));
+    return SetResult::UnknownName;
+}
 
-    const bool startupOnly = name == "bind" || name == "port" || name == "maxclients" ||
-                             name == "appendonly" || name == "appendfilename";
-    if (!startupOnly) return SetResult::UnknownName;
-    if (atRuntime) return SetResult::NotAtRuntime;
-
-    if (name == "bind") bind = value;
-    if (name == "port") return result(assignNumber(value, 1, 65535, port));
-    if (name == "maxclients") return result(assignNumber(value, 1, 1'000'000, maxClients));
-    if (name == "appendfilename") appendFile = value;
-    if (name == "appendonly") {
-        appendOnly = equalsIgnoreCase(value, "yes");
-        return result(appendOnly || equalsIgnoreCase(value, "no"));
+std::string Config::loadFile(const std::string& path) {
+    std::ifstream file(path);
+    if (!file) return "cannot read " + path;
+    int number = 0;
+    for (std::string line; std::getline(file, line);) {
+        ++number;
+        constexpr const char* kSpace = " \t\r";
+        const Text text = line;
+        const std::size_t name = text.find_first_not_of(kSpace);
+        if (name == Text::npos || text[name] == '#') continue;
+        const std::size_t nameEnd = std::min(text.find_first_of(kSpace, name), text.size());
+        Text value = text.substr(nameEnd);
+        value.remove_prefix(std::min(value.find_first_not_of(kSpace), value.size()));
+        value = value.substr(0, value.find_last_not_of(kSpace) + 1);
+        if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
+            value = value.substr(1, value.size() - 2);
+        }
+        if (set(text.substr(name, nameEnd - name), value, false) != SetResult::Ok) {
+            return path + ", line " + std::to_string(number) + ": bad option: " + line;
+        }
     }
-    return SetResult::Ok;
+    return {};
 }
 
 }  // namespace mr

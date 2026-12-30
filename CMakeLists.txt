@@ -29,6 +29,9 @@ endif()
 find_package(Threads REQUIRED)
 
 add_library(core STATIC
+  src/commands/commands.cpp
+  src/commands/connection.cpp
+  src/commands/docs.cpp
   src/commands/hashes.cpp
   src/commands/keys.cpp
   src/commands/lists.cpp
@@ -36,11 +39,14 @@ add_library(core STATIC
   src/commands/server.cpp
   src/commands/sets.cpp
   src/commands/strings.cpp
+  src/commands/transactions.cpp
   src/commands/zsets.cpp
   src/core/config.cpp
   src/core/engine.cpp
   src/core/keyspace.cpp
+  src/core/memory_usage.cpp
   src/core/pubsub.cpp
+  src/core/waiting_room.cpp
   src/ds/skip_list.cpp
   src/net/resp.cpp
   src/net/server.cpp

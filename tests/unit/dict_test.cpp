@@ -38,6 +38,19 @@ TEST(dict_agrees_with_std_map_under_random_operations) {
     CHECK_EQ(seen, model.size());
 }
 
+TEST(dict_lookups_do_not_disturb_a_running_walk) {
+    Dict<int> dict;
+    // One entry more than fits, so that a resize has just begun.
+    for (int i = 0; i < 1025; ++i) dict.findOrInsert(std::to_string(i));
+    CHECK(dict.rehashing());
+    std::set<std::string> seen;
+    dict.forEach([&](auto& entry) {
+        CHECK(seen.insert(entry.key).second);
+        CHECK(dict.find(entry.key) == &entry);
+    });
+    CHECK_EQ(seen.size(), std::size_t{1025});
+}
+
 TEST(dict_entries_do_not_move_when_resizing) {
     Dict<int> dict;
     auto* first = dict.findOrInsert("first").first;

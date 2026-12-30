@@ -63,6 +63,7 @@ RespParser::Status RespParser::parseArray() {
         if (const Status s = readLine(line); s != Status::Ready) return s;
         const auto count = parseInt(line.substr(1));
         if (!count || *count > kMaxArgs) return fail("invalid multibulk length");
+        if (!allowLarge_ && *count > 10) return fail("unauthenticated multibulk length");
         argsLeft_ = std::max<std::int64_t>(*count, 0);
     }
     while (argsLeft_ > 0) {
@@ -73,6 +74,7 @@ RespParser::Status RespParser::parseArray() {
             if (const Status s = readLine(line); s != Status::Ready) return s;
             const auto length = parseInt(line.substr(1));
             if (!length || *length < 0 || *length > kMaxBulk) return fail("invalid bulk length");
+            if (!allowLarge_ && *length > 16 * 1024) return fail("unauthenticated bulk length");
             bulkLength_ = *length;
         }
         const auto length = static_cast<std::size_t>(bulkLength_);
@@ -108,57 +110,62 @@ RespParser::Status RespParser::parseInline() {
     return Status::Ready;
 }
 
-namespace {
-
-void header(Buffer& out, char type, std::int64_t value) {
-    char* p = out.prepare(24);
+void ReplyWriter::header(char type, std::int64_t value) {
+    char* p = out_.prepare(24);
     char* const start = p;
     *p++ = type;
     p = std::to_chars(p, p + 20, value).ptr;
     *p++ = '\r';
     *p++ = '\n';
-    out.commit(static_cast<std::size_t>(p - start));
+    out_.commit(static_cast<std::size_t>(p - start));
 }
 
-}  // namespace
-
-namespace reply {
-
-void simple(Buffer& out, std::string_view text) {
-    out.append("+");
-    out.append(text);
-    out.append("\r\n");
+void ReplyWriter::simple(std::string_view text) {
+    out_.append("+");
+    out_.append(text);
+    out_.append("\r\n");
 }
 
-void error(Buffer& out, std::string_view text) {
-    out.append("-");
+void ReplyWriter::error(std::string_view text) {
     // An error is a single line; echoed user input must not be able to end it.
     std::string safe(text);
     for (char& c : safe) {
         if (c == '\r' || c == '\n') c = ' ';
     }
-    out.append(safe);
-    out.append("\r\n");
+    out_.append("-");
+    out_.append(safe);
+    out_.append("\r\n");
 }
 
-void integer(Buffer& out, std::int64_t value) { header(out, ':', value); }
-
-void bulk(Buffer& out, std::string_view bytes) {
-    header(out, '$', static_cast<std::int64_t>(bytes.size()));
-    out.append(bytes);
-    out.append("\r\n");
+void ReplyWriter::bulk(std::string_view bytes) {
+    header('$', static_cast<std::int64_t>(bytes.size()));
+    out_.append(bytes);
+    out_.append("\r\n");
 }
 
-void number(Buffer& out, double value) { bulk(out, formatDouble(value)); }
-void null(Buffer& out) { out.append("$-1\r\n"); }
-void nullArray(Buffer& out) { out.append("*-1\r\n"); }
-void array(Buffer& out, std::size_t size) { header(out, '*', static_cast<std::int64_t>(size)); }
+void ReplyWriter::number(double value) {
+    const std::string text = formatDouble(value);
+    if (!resp3_) return bulk(text);
+    out_.append(",");
+    out_.append(text);
+    out_.append("\r\n");
+}
 
-}  // namespace reply
+void ReplyWriter::null() { out_.append(resp3_ ? "_\r\n" : "$-1\r\n"); }
+void ReplyWriter::nullArray() { out_.append(resp3_ ? "_\r\n" : "*-1\r\n"); }
+
+void ReplyWriter::text(std::string_view text) {
+    if (!resp3_) return bulk(text);
+    header('=', static_cast<std::int64_t>(text.size() + 4));
+    out_.append("txt:");
+    out_.append(text);
+    out_.append("\r\n");
+}
 
 void encodeCommand(Buffer& out, Args args) {
-    reply::array(out, args.size());
-    for (const std::string_view arg : args) reply::bulk(out, arg);
+    ReplyWriter writer(out, false);
+    writer.array(args.size());
+    for (const std::string_view arg : args) writer.bulk(arg);
 }
 
 }  // namespace mr

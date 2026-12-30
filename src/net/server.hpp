@@ -18,14 +18,15 @@ class Server;
 
 struct Client final : Session {
     Client(Server& owner, UniqueFd socket) : server(owner), fd(std::move(socket)) {}
-    void onPushed() override;
+    void onOutput() override;
+    void disconnect() override;
 
     Server& server;
     UniqueFd fd;
     RespParser parser;
     std::uint32_t interest = 0;  // events registered with epoll
     bool queued = false;         // is in Server::ready_
-    bool paused = false;         // not reading until the output drains
+    bool paused = false;         // not reading: too much unsent output, or blocked in BLPOP
     bool dead = false;           // freed at the end of the loop round
 };
 
@@ -71,7 +72,6 @@ private:
     std::vector<Client*> ready_;                    // have output or paused input to process
     std::vector<int> dead_;
     std::uint64_t nextId_ = 1;
-    bool evicting_ = false;  // over maxmemory, with more keys to evict next round
     std::array<epoll_event, 256> events_{};
 };
 

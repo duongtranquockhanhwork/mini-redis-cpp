@@ -11,11 +11,14 @@
 namespace {
 
 constexpr const char* kUsage =
-    "usage: mini-redis [--name value]...\n"
+    "usage: mini-redis [config-file] [--name value]...\n"
+    "\n"
+    "A config file has one \"name value\" per line, with the names below.\n"
     "\n"
     "  --bind 127.0.0.1             IPv4 address to listen on\n"
     "  --port 6379\n"
     "  --maxclients 10000\n"
+    "  --requirepass \"\"             password that clients have to send\n"
     "  --maxmemory 0                e.g. 100mb; 0 means no limit\n"
     "  --maxmemory-policy noeviction | allkeys-lru | allkeys-random |\n"
     "                     volatile-lru | volatile-ttl\n"
@@ -24,14 +27,24 @@ constexpr const char* kUsage =
     "  --appendfilename appendonly.aof\n"
     "  --appendfsync everysec       always | everysec | no\n"
     "  --auto-aof-rewrite-percentage 100\n"
-    "  --auto-aof-rewrite-min-size 64mb\n";
+    "  --auto-aof-rewrite-min-size 64mb\n"
+    "  --slowlog-log-slower-than 10000   in microseconds; -1 turns it off\n"
+    "  --slowlog-max-len 128\n";
 
 }  // namespace
 
 int main(int argc, char** argv) {
     using namespace mr;
     Config config;
-    for (int i = 1; i < argc; i += 2) {
+    int first = 1;
+    if (argc > 1 && argv[1][0] != '-') {
+        first = 2;
+        if (const std::string error = config.loadFile(argv[1]); !error.empty()) {
+            std::fprintf(stderr, "%s\n", error.c_str());
+            return 2;
+        }
+    }
+    for (int i = first; i < argc; i += 2) {
         const std::string_view name = argv[i];
         if (name == "--help" || name == "-h") {
             std::fputs(kUsage, stdout);

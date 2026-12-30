@@ -1,5 +1,6 @@
 #pragma once
 
+#include <concepts>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -33,7 +34,11 @@ public:
     Args args() const { return args_; }
     const std::string& error() const { return error_; }
 
-    // Total bytes of all complete commands returned so far.
+    // Clients that still have to log in may only send small commands, so that
+    // strangers cannot make the server buffer gigabytes.
+    void allowLarge(bool yes) { allowLarge_ = yes; }
+
+    // Total bytes of all commands before the current one.
     std::uint64_t consumedBytes() const { return consumed_; }
 
     static constexpr std::int64_t kMaxArgs = 1024 * 1024;
@@ -55,6 +60,7 @@ private:
 
     Buffer input_;
     bool allowInline_;
+    bool allowLarge_ = true;
     // All positions are relative to the start of the current command, so they
     // survive the buffer moving its contents.
     std::size_t cursor_ = 0;
@@ -67,18 +73,42 @@ private:
     std::string error_;
 };
 
-// Reply encoding.
-namespace reply {
-void simple(Buffer& out, std::string_view text);
-void error(Buffer& out, std::string_view text);
-void integer(Buffer& out, std::int64_t value);
-void bulk(Buffer& out, std::string_view bytes);
-void number(Buffer& out, double value);
-void null(Buffer& out);
-void nullArray(Buffer& out);
-void array(Buffer& out, std::size_t size);
-inline void ok(Buffer& out) { out.append("+OK\r\n"); }
-}  // namespace reply
+// Writes replies in the protocol version the client chose with HELLO. RESP3 has
+// types that RESP2 lacks; for a RESP2 client a map becomes a flat array, a
+// double becomes a string, and so on.
+class ReplyWriter {
+public:
+    ReplyWriter(Buffer& out, bool resp3) : out_(out), resp3_(resp3) {}
+
+    bool resp3() const { return resp3_; }
+
+    void ok() { out_.append("+OK\r\n"); }
+    void simple(std::string_view text);
+    void error(std::string_view text);
+    template <std::integral T>
+    void integer(T value) {
+        header(':', static_cast<std::int64_t>(value));
+    }
+    void bulk(std::string_view bytes);
+    void number(double value);
+    void null();
+    void nullArray();                  // no result at all, e.g. a BLPOP that timed out
+    void text(std::string_view text);  // for humans: INFO, CLIENT LIST
+
+    // Only the header; the elements follow. A map counts pairs.
+    void array(std::size_t size) { header('*', static_cast<std::int64_t>(size)); }
+    void set(std::size_t size) { header(resp3_ ? '~' : '*', static_cast<std::int64_t>(size)); }
+    void map(std::size_t pairs) {
+        header(resp3_ ? '%' : '*', static_cast<std::int64_t>(resp3_ ? pairs : 2 * pairs));
+    }
+    void push(std::size_t size) { header(resp3_ ? '>' : '*', static_cast<std::int64_t>(size)); }
+
+private:
+    void header(char type, std::int64_t value);
+
+    Buffer& out_;
+    bool resp3_;
+};
 
 // Encodes a command the way a client would send it (also the AOF format).
 void encodeCommand(Buffer& out, Args args);

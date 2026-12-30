@@ -4,10 +4,10 @@ namespace mr {
 namespace {
 
 void confirm(Command& c, std::string_view kind, std::optional<std::string_view> channel) {
-    reply::array(c.out, 3);
-    reply::bulk(c.out, kind);
-    channel ? reply::bulk(c.out, *channel) : reply::null(c.out);
-    reply::integer(c.out, static_cast<std::int64_t>(c.session.subscriptionCount()));
+    c.reply.push(3);
+    c.reply.bulk(kind);
+    channel ? c.reply.bulk(*channel) : c.reply.null();
+    c.reply.integer(c.session.subscriptionCount());
 }
 
 void subscribe(Command& c) {
@@ -25,7 +25,7 @@ void psubscribe(Command& c) {
 }
 
 // Without arguments: leave everything.
-std::vector<std::string> targets(const Command& c, const std::set<std::string, std::less<>>& all) {
+std::vector<std::string> targets(const Command& c, const StringSet& all) {
     if (c.args.size() == 1) return {all.begin(), all.end()};
     return {c.args.begin() + 1, c.args.end()};
 }
@@ -48,9 +48,7 @@ void punsubscribe(Command& c) {
     if (names.empty()) confirm(c, "punsubscribe", std::nullopt);
 }
 
-void publish(Command& c) {
-    reply::integer(c.out, static_cast<std::int64_t>(c.engine.pubsub().publish(c.args[1], c.args[2])));
-}
+void publish(Command& c) { c.reply.integer(c.engine.pubsub().publish(c.args[1], c.args[2])); }
 
 void pubsub(Command& c) {
     PubSub& hub = c.engine.pubsub();
@@ -61,28 +59,35 @@ void pubsub(Command& c) {
         hub.forEachChannel([&](std::string_view channel) {
             if (globMatch(pattern, channel)) found.push_back(channel);
         });
-        reply::array(c.out, found.size());
-        for (const auto channel : found) reply::bulk(c.out, channel);
+        c.reply.array(found.size());
+        for (const auto channel : found) c.reply.bulk(channel);
     } else if (equalsIgnoreCase(action, "numsub")) {
-        reply::array(c.out, (c.args.size() - 2) * 2);
+        c.reply.array((c.args.size() - 2) * 2);
         for (const auto channel : c.args.subspan(2)) {
-            reply::bulk(c.out, channel);
-            reply::integer(c.out, static_cast<std::int64_t>(hub.subscriberCount(channel)));
+            c.reply.bulk(channel);
+            c.reply.integer(hub.subscriberCount(channel));
         }
     } else if (equalsIgnoreCase(action, "numpat") && c.args.size() == 2) {
-        reply::integer(c.out, static_cast<std::int64_t>(hub.patternCount()));
+        c.reply.integer(hub.patternCount());
     } else {
         c.fail("ERR unknown subcommand '" + std::string(action.substr(0, 128)) + "'. Try PUBSUB CHANNELS.");
     }
 }
 
+// Subscribing answers once per channel, and the reply to EXEC promises exactly
+// one answer per command, so the two do not go together.
+constexpr unsigned kSubscription = kWhileSubscribed | kNotInMulti;
+
 constexpr CommandSpec kSpecs[] = {
-    {"subscribe", -2, kWhileSubscribed, subscribe},
-    {"unsubscribe", -1, kWhileSubscribed, unsubscribe},
-    {"psubscribe", -2, kWhileSubscribed, psubscribe},
-    {"punsubscribe", -1, kWhileSubscribed, punsubscribe},
-    {"publish", 3, kRead, publish},
-    {"pubsub", -2, kRead, pubsub},
+    {"subscribe", -2, kSubscription, subscribe, "channel [channel ...]", "Listens to channels"},
+    {"unsubscribe", -1, kSubscription, unsubscribe, "[channel [channel ...]]", "Stops listening to channels"},
+    {"psubscribe", -2, kSubscription, psubscribe, "pattern [pattern ...]",
+     "Listens to all channels that match a pattern"},
+    {"punsubscribe", -1, kSubscription, punsubscribe, "[pattern [pattern ...]]",
+     "Stops listening to patterns"},
+    {"publish", 3, kRead, publish, "channel message", "Sends a message to everyone who listens to a channel"},
+    {"pubsub", -2, kRead, pubsub, "<CHANNELS [pattern]|NUMSUB [channel [channel ...]]|NUMPAT>",
+     "Who listens to what"},
 };
 
 }  // namespace

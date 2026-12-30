@@ -55,6 +55,17 @@ class ServerTest(unittest.TestCase):
             c.read()
         self.assertEqual(self.client().call("EXISTS", "never"), 0)
 
+    def test_web_page_cannot_run_commands(self):
+        """What a browser sends when a page does fetch("http://127.0.0.1:6379", {method: "POST", body})."""
+        self.client().call("SET", "k", "v")
+        for body in (b"FLUSHALL\r\n", encode("FLUSHALL")):
+            c = self.client()
+            c.sock.sendall(b"POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+            self.assertIn("not an HTTP server", str(c.read()))
+            with self.assertRaises(ConnectionError):
+                c.read()
+        self.assertEqual(self.client().call("GET", "k"), b"v")
+
     def test_replies_arrive_after_client_stops_sending(self):
         c = self.client()
         c.sock.sendall(encode("PING") * 1000)
